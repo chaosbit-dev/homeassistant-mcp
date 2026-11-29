@@ -26,6 +26,11 @@ write to the `homeassistant_mcp.audit` logger.
 - **Registry** (`tools/registry.py`, v2) — entity/device/area registry reads + writes,
   gated by `HA_REGISTRY_WRITE_ENABLED` (default **off**, because a registry change can
   break references system-wide). Design: `docs/registry-write-tools.md`.
+- **Labels** (same registry module and gate) — `ha_create_label`,
+  `ha_update_entity_labels`, `ha_update_device_labels`; list with
+  `ha_get_registry(kind="label")`. HA's `labels` is a **full-replacement** list, so the
+  update tools read the current labels, merge (current + add - remove, deduped) and send
+  the whole list; they take `label_id`s and refuse unknown ids. No label deletion.
 - **Destructive** (`ha_delete_config_entry`) — needs `HA_REGISTRY_DESTRUCTIVE_ENABLED`
   *in addition to* the write gate, and stays **dry-run until `confirm=True`**. The
   two gates are independent on purpose: enabling writes for a rename must not also
