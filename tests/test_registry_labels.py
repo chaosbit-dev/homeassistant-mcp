@@ -19,13 +19,37 @@ from tests.test_registry import FakeWS, _FakeContext, _settings
 class LabelWS(FakeWS):
     """FakeWS plus labels on one entity and one device."""
 
-    def __init__(self, *, read_raises: Exception | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *,
+        read_raises: Exception | None = None,
+        labels_raise: Exception | None = None,
+        devices_raise: Exception | None = None,
+        write_raises: Exception | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self._read_raises = read_raises
+        self._labels_raise = labels_raise
+        self._devices_raise = devices_raise
+        self._write_raises = write_raises
+
+    async def update_entity_registry(self, entity_id: str, **changes: Any) -> dict[str, Any]:
+        if self._write_raises:
+            raise self._write_raises
+        return await super().update_entity_registry(entity_id, **changes)
+
+    async def update_device_registry(self, device_id: str, **changes: Any) -> dict[str, Any]:
+        if self._write_raises:
+            raise self._write_raises
+        return await super().update_device_registry(device_id, **changes)
 
     async def list_label_registry(self) -> list[dict[str, Any]]:
         self._record("list_label_registry")
+        if self._labels_raise:
+            raise self._labels_raise
         return [
+            {"name": "no id"},
             {"label_id": "a", "name": "A", "color": "red", "icon": None, "description": None},
             {"label_id": "b", "name": "B"},
             {"label_id": "c", "name": "C"},
@@ -45,6 +69,8 @@ class LabelWS(FakeWS):
 
     async def list_device_registry(self) -> list[dict[str, Any]]:
         self._record("list_device_registry")
+        if self._devices_raise:
+            raise self._devices_raise
         return [{"id": "dev1", "name": "Fridge", "labels": ["a", "b"]}, {"id": "dev2"}]
 
 
@@ -87,7 +113,7 @@ class TestGate:
 
 
 class TestCreate:
-    async def test_returns_label_id_and_sends_only_passed_keys(self) -> None:
+    async def test_returns_label_id_and_passes_args(self) -> None:
         ws = LabelWS()
         result = await ha_create_label(_ctx(ws), name="Fridge", color="blue")
         assert "`new_label`" in result
@@ -171,3 +197,35 @@ class TestUpdate:
         ws = LabelWS()
         assert "provide at least one" in await ha_update_entity_labels(_ctx(ws), "sensor.fridge")
         assert ws.calls == []
+
+    async def test_label_with_no_id_cannot_be_added(self) -> None:
+        ws = LabelWS()
+        result = await ha_update_entity_labels(_ctx(ws), "sensor.fridge", add=["None"])
+        assert "unknown label" in result
+        assert ws.write_calls == []
+
+    @pytest.mark.parametrize("knob", ["labels_raise", "devices_raise"])
+    async def test_other_read_failures_refused(self, knob: str) -> None:
+        err = HomeAssistantCommandError("boom", "read failed")
+        ws = LabelWS(**{knob: err})
+        result = await ha_update_device_labels(_ctx(ws), "dev1", add=["c"])
+        assert "Error reading device labels" in result and "read failed" in result
+        assert ws.write_calls == []
+
+    async def test_entity_write_failure_surfaced(self) -> None:
+        ws = LabelWS(write_raises=HomeAssistantCommandError("not_allowed", "nope"))
+        result = await ha_update_entity_labels(_ctx(ws), "sensor.fridge", add=["c"])
+        assert "Error updating entity labels" in result and "nope" in result
+
+    async def test_device_write_failure_surfaced(self) -> None:
+        ws = LabelWS(write_raises=HomeAssistantCommandError("not_allowed", "nope"))
+        result = await ha_update_device_labels(_ctx(ws), "dev1", add=["c"])
+        assert "Error updating device labels" in result and "nope" in result
+
+    async def test_create_reply_without_label_id_fails_closed(self) -> None:
+        class NoId(LabelWS):
+            async def create_label(self, name: str, **fields: Any) -> dict[str, Any]:
+                return {}
+
+        result = await ha_create_label(_ctx(NoId()), name="x")
+        assert "no `label_id`" in result

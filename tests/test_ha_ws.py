@@ -330,3 +330,42 @@ class TestRegistryHelpers:
         The behaviour now lives on HomeAssistantClient.delete_config_entry.
         """
         assert not hasattr(HomeAssistantWebSocketClient, "delete_config_entry")
+
+
+class TestCreateLabel:
+    """Pins the config/label_registry/create payload and both reply shapes."""
+
+    @staticmethod
+    def _client(reply: Any) -> tuple[HomeAssistantWebSocketClient, FakeConnection]:
+        def echo(payload: dict[str, Any], outgoing: list[dict[str, Any]]) -> None:
+            if "id" in payload:
+                outgoing.append(
+                    {"id": payload["id"], "type": "result", "success": True, "result": reply}
+                )
+
+        conn = FakeConnection(
+            outgoing=[{"type": "auth_required"}, {"type": "auth_ok"}], on_send=echo
+        )
+        return HomeAssistantWebSocketClient(_settings(), connector=_connector(conn)), conn
+
+    async def test_sends_only_passed_keys(self) -> None:
+        client, conn = self._client({"label_id": "x", "name": "X"})
+        await client.create_label("X", color="red")
+        sent = conn.sent[1]
+        assert sent["type"] == "config/label_registry/create"
+        assert {k: v for k, v in sent.items() if k not in ("id", "type")} == {
+            "name": "X",
+            "color": "red",
+        }
+
+    async def test_bare_reply(self) -> None:
+        client, _ = self._client({"label_id": "x", "name": "X"})
+        assert (await client.create_label("X"))["label_id"] == "x"
+
+    async def test_wrapped_reply(self) -> None:
+        client, _ = self._client({"label_entry": {"label_id": "x", "name": "X"}})
+        assert (await client.create_label("X"))["label_id"] == "x"
+
+    async def test_non_dict_reply_has_no_label_id(self) -> None:
+        client, _ = self._client(None)
+        assert "label_id" not in await client.create_label("X")

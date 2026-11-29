@@ -787,7 +787,9 @@ async def _update_labels(
 
     ws = _get_ws(ctx)
     try:
-        known = {str(lb.get("label_id")) for lb in await ws.list_label_registry()}
+        known = {
+            str(lb["label_id"]) for lb in await ws.list_label_registry() if lb.get("label_id")
+        }
         unknown = [a for a in add if a not in known]
         if unknown:
             _audit.warning(
