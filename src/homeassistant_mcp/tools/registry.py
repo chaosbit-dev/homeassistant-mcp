@@ -194,6 +194,22 @@ async def ha_list_config_entries(ctx: Context[Any, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_label_ids(labels: Any) -> str:
+    if not labels:
+        return "—"
+    return ", ".join(f"`{label}`" for label in labels)
+
+
+def _merge_labels(current: list[str], add: list[str], remove: list[str]) -> list[str]:
+    """current + add - remove, deduped, order kept."""
+    drop = set(remove)
+    merged: list[str] = []
+    for label in [*current, *add]:
+        if label not in drop and label not in merged:
+            merged.append(label)
+    return merged
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def ha_get_registry(
     ctx: Context[Any, Any],
@@ -207,7 +223,9 @@ async def ha_get_registry(
     READ-only and ungated. Returns `area_id`, `disabled_by`, `unique_id`, and
     `config_entry_id`, none of which are available over REST.
 
-    `kind` is `entity` (default), `device`, or `area`. Use `kind="area"` to get
+    `kind` is `entity` (default), `device`, `area`, or `label`. Entity and device
+    rows include their `labels`; `kind="label"` lists the labels themselves with the
+    **`label_id` values** the label tools take. Use `kind="area"` to get
     **`area_id` values**, which `ha_list_areas` does not show but
     `ha_assign_entity_area` / `ha_assign_device_area` require.
 
@@ -219,8 +237,8 @@ async def ha_get_registry(
     """
     ws = _get_ws(ctx)
     kind = kind.strip().lower()
-    if kind not in ("entity", "device", "area"):
-        return f"Error: `kind` must be one of entity, device, area (got {kind!r})."
+    if kind not in ("entity", "device", "area", "label"):
+        return f"Error: `kind` must be one of entity, device, area, label (got {kind!r})."
 
     try:
         if entity_id:
@@ -241,12 +259,15 @@ async def ha_get_registry(
                 "entity_category",
             ):
                 lines.append(f"- **{field}:** {entry.get(field) if entry.get(field) else '—'}")
+            lines.append(f"- **labels:** {_format_label_ids(entry.get('labels'))}")
             return "\n".join(lines)
 
         if kind == "entity":
             rows = await ws.list_entity_registry()
         elif kind == "device":
             rows = await ws.list_device_registry()
+        elif kind == "label":
+            rows = await ws.list_label_registry()
         else:
             rows = await ws.list_area_registry()
     except HomeAssistantWSError as exc:
@@ -260,6 +281,7 @@ async def ha_get_registry(
             if needle in str(r.get("entity_id", "")).lower()
             or needle in str(r.get("name") or "").lower()
             or needle in str(r.get("name_by_user") or "").lower()
+            or needle in str(r.get("label_id") or "").lower()
         ]
 
     if not rows:
@@ -269,25 +291,41 @@ async def ha_get_registry(
     truncated = total > limit
     rows = rows[:limit]
 
-    if kind == "area":
+    if kind == "label":
+        lines = [
+            "| Label | Label ID | Color | Icon | Description |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for r in sorted(rows, key=lambda lb: str(lb.get("name", ""))):
+            lines.append(
+                f"| {r.get('name', '—')} | `{r.get('label_id', '—')}` | {r.get('color') or '—'} "
+                f"| {r.get('icon') or '—'} | {r.get('description') or '—'} |"
+            )
+    elif kind == "area":
         lines = ["| Area | Area ID |", "| --- | --- |"]
         for r in sorted(rows, key=lambda a: str(a.get("name", ""))):
             lines.append(f"| {r.get('name', '—')} | `{r.get('area_id', '—')}` |")
     elif kind == "device":
-        lines = ["| Device | Device ID | Area ID | Disabled |", "| --- | --- | --- | --- |"]
+        lines = [
+            "| Device | Device ID | Area ID | Disabled | Labels |",
+            "| --- | --- | --- | --- | --- |",
+        ]
         for r in sorted(rows, key=lambda d: str(d.get("name_by_user") or d.get("name") or "")):
             name = r.get("name_by_user") or r.get("name") or "—"
             lines.append(
                 f"| {name} | `{r.get('id', '—')}` | `{r.get('area_id') or '—'}` "
-                f"| {r.get('disabled_by') or '—'} |"
+                f"| {r.get('disabled_by') or '—'} | {_format_label_ids(r.get('labels'))} |"
             )
     else:
-        lines = ["| Entity ID | Name | Area ID | Disabled |", "| --- | --- | --- | --- |"]
+        lines = [
+            "| Entity ID | Name | Area ID | Disabled | Labels |",
+            "| --- | --- | --- | --- | --- |",
+        ]
         for r in sorted(rows, key=lambda e: str(e.get("entity_id", ""))):
             name = r.get("name") or r.get("original_name") or "—"
             lines.append(
                 f"| `{r.get('entity_id', '—')}` | {name} | `{r.get('area_id') or '—'}` "
-                f"| {r.get('disabled_by') or '—'} |"
+                f"| {r.get('disabled_by') or '—'} | {_format_label_ids(r.get('labels'))} |"
             )
 
     header = f"## {kind.title()} registry ({total})"
@@ -682,3 +720,159 @@ async def ha_delete_config_entry(
         else ""
     )
     return "Deleted config entry:\n\n" + "\n".join(report) + restart_note
+
+
+@mcp.tool(annotations=WRITE_ACTION)
+async def ha_create_label(
+    ctx: Context[Any, Any],
+    name: str,
+    color: str | None = None,
+    icon: str | None = None,
+    description: str | None = None,
+) -> str:
+    """Create a label.
+
+    GATED write op (requires `HA_REGISTRY_WRITE_ENABLED`, audit-logged). Requires
+    an admin HA token.
+
+    Returns the new `label_id`, which `ha_update_entity_labels` and
+    `ha_update_device_labels` take. Only the fields you pass are sent.
+
+    Example: name="Fridge sensors", color="blue", icon="mdi:fridge"
+    """
+    gate = _write_gate(ctx, "create_label")
+    if gate is not None:
+        return gate
+
+    if not name.strip():
+        return "Error: `name` must not be empty."
+
+    ws = _get_ws(ctx)
+    _audit.info("registry.create_label name=%r", name)
+    try:
+        label = await ws.create_label(name, color=color, icon=icon, description=description)
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.create_label FAILED name=%r error=%s", name, exc)
+        return f"Error creating label: {exc}"
+
+    label_id = label.get("label_id")
+    if not label_id:
+        _audit.warning("registry.create_label FAILED name=%r error=no label_id in reply", name)
+        return "Error creating label: Home Assistant's reply carried no `label_id`."
+    return f"Created label **{label.get('name', name)}** (`{label_id}`)"
+
+
+async def _update_labels(
+    ctx: Context[Any, Any],
+    kind: str,
+    target_id: str,
+    add: list[str] | None,
+    remove: list[str] | None,
+) -> str:
+    """Shared read-merge-send for entity and device labels.
+
+    HA's `labels` is a FULL-REPLACEMENT list, so a bare `labels=[new]` would wipe the
+    existing ones. Every step fails closed: nothing is written unless the target was
+    found, its current labels were read, and every added id exists.
+    """
+    op = f"update_{kind}_labels"
+    gate = _write_gate(ctx, op)
+    if gate is not None:
+        return gate
+
+    add = [a.strip() for a in add or [] if a.strip()]
+    remove = [r.strip() for r in remove or [] if r.strip()]
+    if not add and not remove:
+        return "Error: provide at least one label id in `add` or `remove`."
+
+    ws = _get_ws(ctx)
+    try:
+        known = {
+            str(lb["label_id"]) for lb in await ws.list_label_registry() if lb.get("label_id")
+        }
+        unknown = [a for a in add if a not in known]
+        if unknown:
+            _audit.warning(
+                "registry.%s REFUSED %s=%r — unknown label id(s) %r", op, kind, target_id, unknown
+            )
+            return (
+                f"Refused: unknown label id(s) {', '.join(f'`{u}`' for u in unknown)}. "
+                'Use `ha_get_registry(kind="label")` for ids, or `ha_create_label`.'
+            )
+        if kind == "entity":
+            entry = await ws.get_entity_registry_entry(target_id)
+        else:
+            entry = next(
+                (d for d in await ws.list_device_registry() if d.get("id") == target_id), {}
+            )
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.%s FAILED %s=%r reading: %s", op, kind, target_id, exc)
+        return f"Error reading {kind} labels: {exc}"
+
+    if not entry or not isinstance(entry.get("labels"), list):
+        _audit.warning("registry.%s REFUSED %s=%r — not found / no labels", op, kind, target_id)
+        return f"Refused: could not read the current labels of {kind} `{target_id}` (not found?)."
+
+    current = [str(label) for label in entry["labels"]]
+    merged = _merge_labels(current, add, remove)
+    if merged == current:
+        return f"No change: {kind} `{target_id}` already has labels {_format_label_ids(current)}."
+
+    _audit.info(
+        "registry.%s %s=%r add=%r remove=%r before=%r after=%r",
+        op,
+        kind,
+        target_id,
+        add,
+        remove,
+        current,
+        merged,
+    )
+    try:
+        if kind == "entity":
+            await ws.update_entity_registry(target_id, labels=merged)
+        else:
+            await ws.update_device_registry(target_id, labels=merged)
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.%s FAILED %s=%r error=%s", op, kind, target_id, exc)
+        return f"Error updating {kind} labels: {exc}"
+
+    return f"Updated labels on {kind} `{target_id}`: {_format_label_ids(merged)}."
+
+
+@mcp.tool(annotations=WRITE_ACTION)
+async def ha_update_entity_labels(
+    ctx: Context[Any, Any],
+    entity_id: str,
+    add: list[str] | None = None,
+    remove: list[str] | None = None,
+) -> str:
+    """Add and/or remove labels on an entity.
+
+    GATED write op (requires `HA_REGISTRY_WRITE_ENABLED`, audit-logged).
+
+    HA replaces the whole `labels` list on update, so this tool reads the current
+    labels, computes current + add - remove (deduped, order kept) and sends the full
+    merged list. Takes `label_id`s (see `ha_get_registry(kind="label")`), not names.
+    Refuses on an unknown label id or an entity it cannot read; skips the write when
+    nothing would change.
+    """
+    return await _update_labels(ctx, "entity", entity_id, add, remove)
+
+
+@mcp.tool(annotations=WRITE_ACTION)
+async def ha_update_device_labels(
+    ctx: Context[Any, Any],
+    device_id: str,
+    add: list[str] | None = None,
+    remove: list[str] | None = None,
+) -> str:
+    """Add and/or remove labels on a device.
+
+    GATED write op (requires `HA_REGISTRY_WRITE_ENABLED`, audit-logged).
+
+    Same read-merge-send behaviour as `ha_update_entity_labels`: HA replaces the
+    whole `labels` list, so the merged list is sent. Get `device_id` from
+    `ha_get_registry(kind="device")`.
+    """
+    return await _update_labels(ctx, "device", device_id, add, remove)

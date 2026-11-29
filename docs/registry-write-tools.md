@@ -110,6 +110,8 @@ before any socket is opened, HA's `success: false` surfaced as a tool error):
 - `ha_disable_entity(entity_id, disabled=True)` → `config/entity_registry/update` (`disabled_by`)
 - `ha_create_area(name)` / `ha_rename_area` → `config/area_registry/*`
 - `ha_assign_device_area(device_id, area_id)` / `ha_rename_device(device_id, name_by_user)` → `config/device_registry/update`
+- `ha_create_label(name, color, icon, description)` → `config/label_registry/create`; labels are read with `ha_get_registry(kind="label")`
+- `ha_update_entity_labels(entity_id, add, remove)` / `ha_update_device_labels(device_id, add, remove)` → `config/{entity,device}_registry/update`. **`labels` is a full-replacement list**: the tools read the current labels, compute current + add - remove (deduped, order kept) and send the merged list; a bare `labels=[new]` would wipe the rest. They take `label_id`s, refuse unknown ids or an unreadable target, and skip the write when nothing changes. Label deletion is out of scope (it strips the label from everything).
 
 **Destructive (Phase 2, gated):**
 - `ha_delete_config_entry(entry_id)` → `config_entries/delete`. Removes an

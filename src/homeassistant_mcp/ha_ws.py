@@ -311,6 +311,28 @@ class HomeAssistantWebSocketClient:
         result = await self.command("config/area_registry/update", area_id=area_id, name=name)
         return self._unwrap(result, "area")
 
+    async def list_label_registry(self) -> list[dict[str, Any]]:
+        """``config/label_registry/list`` → labels with their ``label_id``."""
+        return self._as_list(await self.command("config/label_registry/list"))
+
+    async def create_label(
+        self,
+        name: str,
+        color: str | None = None,
+        icon: str | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        """``config/label_registry/create`` — add a label; only passed keys are sent."""
+        fields: dict[str, Any] = {"name": name}
+        if color is not None:
+            fields["color"] = color
+        if icon is not None:
+            fields["icon"] = icon
+        if description is not None:
+            fields["description"] = description
+        result = await self.command("config/label_registry/create", **fields)
+        return self._unwrap(result, "label_entry")
+
     # NOTE: there is deliberately no delete_config_entry here. Home Assistant
     # exposes no WebSocket command for it — both config_entries/delete and
     # config_entries/remove answer `unknown_command` (verified live 2026-09-03).
