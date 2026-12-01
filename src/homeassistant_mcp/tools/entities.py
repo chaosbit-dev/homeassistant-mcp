@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from mcp.server.mcpserver import Context  # noqa: TC002 — MCPServer resolves annotations at runtime
@@ -10,6 +11,7 @@ from mcp.types import ToolAnnotations
 if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient
 
+from homeassistant_mcp.labels import LABEL_ID_ERROR, valid_label_id
 from homeassistant_mcp.server import mcp
 
 READ_ONLY = ToolAnnotations(
@@ -51,14 +53,20 @@ async def ha_list_entities(
     domain: str | None = None,
     area: str | None = None,
     state: str | None = None,
+    label: str | None = None,
 ) -> str:
-    """List Home Assistant entities with optional filtering by domain, area, and/or state.
+    """List Home Assistant entities, optionally filtered by domain, area, state and/or label.
+
+    `label` is a `label_id` (see `ha_get_registry(kind="label")`), not a name.
 
     Examples:
     - All lights: domain="light"
     - Lights that are on: domain="light", state="on"
     - Everything in the kitchen: area="Kitchen"
+    - Everything carrying a label: label="holiday"
     """
+    if label is not None and not valid_label_id(label):
+        return LABEL_ID_ERROR
     ha = _get_ha(ctx)
     entities = await ha.get_states()
     area_map = await ha.get_entity_area_map()
@@ -73,6 +81,11 @@ async def ha_list_entities(
 
     if state:
         entities = [e for e in entities if e.get("state") == state]
+
+    if label is not None:
+        rendered = await ha.render_template(f"{{{{ label_entities('{label}') | tojson }}}}")
+        labelled = {str(eid) for eid in json.loads(rendered)}
+        entities = [e for e in entities if e.get("entity_id") in labelled]
 
     return _format_entity_table(entities, area_map)
 

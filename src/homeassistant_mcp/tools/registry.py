@@ -26,6 +26,7 @@ from mcp.server.mcpserver import Context  # noqa: TC002 — MCPServer resolves a
 from mcp.types import ToolAnnotations
 
 from homeassistant_mcp.ha_ws import HomeAssistantWSError
+from homeassistant_mcp.labels import LABEL_ID_ERROR, valid_label_id
 from homeassistant_mcp.server import mcp
 
 if TYPE_CHECKING:
@@ -217,6 +218,7 @@ async def ha_get_registry(
     entity_id: str | None = None,
     search: str | None = None,
     limit: int = 50,
+    label: str | None = None,
 ) -> str:
     """Read the entity, device, or area registry — the fields REST cannot see.
 
@@ -232,13 +234,22 @@ async def ha_get_registry(
     Pass `entity_id` for full detail on one entity. Otherwise `search` filters by
     substring against the id and name, capped at `limit` (the registry is large).
 
+    Pass `label` (a `label_id`, not a name) with `kind` entity or device to keep only
+    rows carrying that label. It applies before `search` and `limit`.
+
     Example: kind="area" to find an area_id; kind="entity", search="denon" to find
-    duplicate or badly-named entities.
+    duplicate or badly-named entities; kind="entity", label="holiday" to list every
+    entity carrying the `holiday` label.
     """
     ws = _get_ws(ctx)
     kind = kind.strip().lower()
     if kind not in ("entity", "device", "area", "label"):
         return f"Error: `kind` must be one of entity, device, area, label (got {kind!r})."
+    if label is not None:
+        if kind not in ("entity", "device"):
+            return "Error: `label` filters entity and device rows only."
+        if not valid_label_id(label):
+            return LABEL_ID_ERROR
 
     try:
         if entity_id:
@@ -272,6 +283,14 @@ async def ha_get_registry(
             rows = await ws.list_area_registry()
     except HomeAssistantWSError as exc:
         return f"Error reading {kind} registry: {exc}"
+
+    if label is not None:
+        rows = [r for r in rows if label in (r.get("labels") or [])]
+        if not rows:
+            return (
+                f"No {kind} registry entries with label {label!r}. "
+                'List label ids with `ha_get_registry(kind="label")`.'
+            )
 
     if search:
         needle = search.lower()
