@@ -814,17 +814,22 @@ async def ha_update_label(
 
     ws = _get_ws(ctx)
     try:
-        known = {
-            str(lb["label_id"]) for lb in await ws.list_label_registry() if lb.get("label_id")
-        }
+        current = next(
+            (lb for lb in await ws.list_label_registry() if lb.get("label_id") == label_id), None
+        )
     except HomeAssistantWSError as exc:
         _audit.warning("registry.update_label FAILED label_id=%r reading: %s", label_id, exc)
         return f"Error reading label registry: {exc}"
-    if label_id not in known:
+    if current is None:
         _audit.warning("registry.update_label REFUSED label_id=%r — unknown label id", label_id)
         return (
             f'Refused: unknown label id `{label_id}`. Use `ha_get_registry(kind="label")` for ids.'
         )
+
+    # Omitted keys never differ; "" clears, so it equals a current None/"".
+    wanted = {"name": name, "color": color, "icon": icon, "description": description}
+    if all(v is None or v == (current.get(k) or "") for k, v in wanted.items()):
+        return f"No change: label `{label_id}` already has those values."
 
     _audit.info(
         "registry.update_label label_id=%r name=%r color=%r icon=%r description=%r",
@@ -903,10 +908,18 @@ async def ha_delete_label(
             for d in await ws.list_device_registry()
             if label_id in (d.get("labels") or [])
         ]
+        area_rows = await ws.list_area_registry()
+        if any(not isinstance(a.get("labels"), list) for a in area_rows):
+            # Unverified against live HA: a missing key would understate the impact.
+            _audit.warning(
+                "registry.delete_label FAILED preview label_id=%r: no area labels", label_id
+            )
+            return (
+                "Error inspecting label (nothing was deleted): the area registry did not "
+                "report `labels`, so the areas carrying it cannot be listed."
+            )
         areas = [
-            str(a.get("name") or a.get("area_id"))
-            for a in await ws.list_area_registry()
-            if label_id in (a.get("labels") or [])
+            str(a.get("name") or a.get("area_id")) for a in area_rows if label_id in a["labels"]
         ]
         related = await ws.search_related("label", label_id)
     except HomeAssistantWSError as exc:

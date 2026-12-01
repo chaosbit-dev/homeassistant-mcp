@@ -369,3 +369,48 @@ class TestCreateLabel:
     async def test_non_dict_reply_has_no_label_id(self) -> None:
         client, _ = self._client(None)
         assert "label_id" not in await client.create_label("X")
+
+
+class TestUpdateDeleteLabel:
+    """Pins the config/label_registry/update and /delete payloads."""
+
+    @staticmethod
+    def _client(reply: Any = None) -> tuple[HomeAssistantWebSocketClient, FakeConnection]:
+        return TestCreateLabel._client(reply)
+
+    @staticmethod
+    def _fields(conn: FakeConnection) -> dict[str, Any]:
+        return {k: v for k, v in conn.sent[1].items() if k not in ("id", "type")}
+
+    async def test_update_sends_only_passed_keys(self) -> None:
+        client, conn = self._client({"label_entry": {"label_id": "x", "name": "Y"}})
+        entry = await client.update_label("x", name="Y")
+        assert conn.sent[1]["type"] == "config/label_registry/update"
+        assert self._fields(conn) == {"label_id": "x", "name": "Y"}
+        assert entry["name"] == "Y"
+
+    async def test_update_empty_string_clears_with_null(self) -> None:
+        client, conn = self._client({"label_id": "x"})
+        await client.update_label("x", color="", icon="", description="")
+        assert self._fields(conn) == {
+            "label_id": "x",
+            "color": None,
+            "icon": None,
+            "description": None,
+        }
+
+    async def test_update_values_pass_through(self) -> None:
+        client, conn = self._client({"label_id": "x"})
+        await client.update_label("x", color="red", icon="mdi:a", description="d")
+        assert self._fields(conn) == {
+            "label_id": "x",
+            "color": "red",
+            "icon": "mdi:a",
+            "description": "d",
+        }
+
+    async def test_delete_command_and_payload(self) -> None:
+        client, conn = self._client(None)
+        await client.delete_label("x")
+        assert conn.sent[1]["type"] == "config/label_registry/delete"
+        assert self._fields(conn) == {"label_id": "x"}
