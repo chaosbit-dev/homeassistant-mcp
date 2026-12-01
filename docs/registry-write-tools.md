@@ -111,7 +111,11 @@ before any socket is opened, HA's `success: false` surfaced as a tool error):
 - `ha_create_area(name)` / `ha_rename_area` → `config/area_registry/*`
 - `ha_assign_device_area(device_id, area_id)` / `ha_rename_device(device_id, name_by_user)` → `config/device_registry/update`
 - `ha_create_label(name, color, icon, description)` → `config/label_registry/create`; labels are read with `ha_get_registry(kind="label")`
-- `ha_update_entity_labels(entity_id, add, remove)` / `ha_update_device_labels(device_id, add, remove)` → `config/{entity,device}_registry/update`. **`labels` is a full-replacement list**: the tools read the current labels, compute current + add - remove (deduped, order kept) and send the merged list; a bare `labels=[new]` would wipe the rest. They take `label_id`s, refuse unknown ids or an unreadable target, and skip the write when nothing changes. Label deletion is out of scope (it strips the label from everything).
+- `ha_update_entity_labels(entity_id, add, remove)` / `ha_update_device_labels(device_id, add, remove)` → `config/{entity,device}_registry/update`. **`labels` is a full-replacement list**: the tools read the current labels, compute current + add - remove (deduped, order kept) and send the merged list; a bare `labels=[new]` would wipe the rest. They take `label_id`s, refuse unknown ids or an unreadable target, and skip the write when nothing changes.
+- `ha_update_label(label_id, name, color, icon, description)` → `config/label_registry/update` (write gate). Only passed keys are sent; an empty string for `color`/`icon`/`description` clears it (sent as null); an empty `name` and an unknown `label_id` are refused. HA's duplicate-name failure is surfaced.
+- `ha_delete_label(label_id, confirm=False)` → `config/label_registry/delete` (write gate **and** destructive gate; dry-run until `confirm=True`). The preview lists every entity, device and area carrying the label (first 25 each) plus automations, scripts, scenes and groups from `search/related`. It fails closed: if any part of the preview fails, no delete is sent. HA strips the label from everything itself; the tool never writes the `labels` list.
+
+  **Reverses #4's decision** that label deletion is out of scope, with Brandon's OK of 2026-12-01 (#12).
 
 **Destructive (Phase 2, gated):**
 - `ha_delete_config_entry(entry_id)` → `config_entries/delete`. Removes an

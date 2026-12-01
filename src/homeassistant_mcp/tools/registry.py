@@ -781,6 +781,183 @@ async def ha_create_label(
     return f"Created label **{label.get('name', name)}** (`{label_id}`)"
 
 
+@mcp.tool(annotations=WRITE_ACTION)
+async def ha_update_label(
+    ctx: Context[Any, Any],
+    label_id: str,
+    name: str | None = None,
+    color: str | None = None,
+    icon: str | None = None,
+    description: str | None = None,
+) -> str:
+    """Edit a label's name, colour, icon or description.
+
+    GATED write op (requires `HA_REGISTRY_WRITE_ENABLED`, audit-logged). Requires
+    an admin HA token.
+
+    Omitted fields are left unchanged. An empty string for `color`, `icon` or
+    `description` clears it; an empty `name` is refused. `label_id` comes from
+    `ha_get_registry(kind="label")`. HA refuses a duplicate name.
+
+    Example: label_id="fridge_sensors", name="Fridge", color="blue"
+    """
+    gate = _write_gate(ctx, "update_label")
+    if gate is not None:
+        return gate
+
+    if not valid_label_id(label_id):
+        return LABEL_ID_ERROR
+    if name is not None and not name.strip():
+        return "Error: `name` must not be empty."
+    if name is None and color is None and icon is None and description is None:
+        return "Error: provide at least one of `name`, `color`, `icon`, `description`."
+
+    ws = _get_ws(ctx)
+    try:
+        known = {
+            str(lb["label_id"]) for lb in await ws.list_label_registry() if lb.get("label_id")
+        }
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.update_label FAILED label_id=%r reading: %s", label_id, exc)
+        return f"Error reading label registry: {exc}"
+    if label_id not in known:
+        _audit.warning("registry.update_label REFUSED label_id=%r — unknown label id", label_id)
+        return (
+            f'Refused: unknown label id `{label_id}`. Use `ha_get_registry(kind="label")` for ids.'
+        )
+
+    _audit.info(
+        "registry.update_label label_id=%r name=%r color=%r icon=%r description=%r",
+        label_id,
+        name,
+        color,
+        icon,
+        description,
+    )
+    try:
+        label = await ws.update_label(
+            label_id, name=name, color=color, icon=icon, description=description
+        )
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.update_label FAILED label_id=%r error=%s", label_id, exc)
+        return f"Error updating label: {exc}"
+
+    return f"Updated label **{label.get('name', name or label_id)}** (`{label_id}`)"
+
+
+_PREVIEW_LIMIT = 25
+
+
+def _format_carriers(title: str, ids: list[str]) -> str:
+    listed = ", ".join(f"`{i}`" for i in ids[:_PREVIEW_LIMIT])
+    more = f" ... and {len(ids) - _PREVIEW_LIMIT} more" if len(ids) > _PREVIEW_LIMIT else ""
+    return f"- **{title}** ({len(ids)}): {listed}{more}" if ids else f"- **{title}:** 0"
+
+
+@mcp.tool(annotations=DESTRUCTIVE_ACTION)
+async def ha_delete_label(
+    ctx: Context[Any, Any],
+    label_id: str,
+    confirm: bool = False,
+) -> str:
+    """Delete a label. DESTRUCTIVE.
+
+    DOUBLE-GATED write op: requires `HA_REGISTRY_WRITE_ENABLED` **and**
+    `HA_REGISTRY_DESTRUCTIVE_ENABLED`, and is audit-logged. Requires an admin token.
+
+    **Dry-run by default.** Without `confirm=True` this changes nothing — it lists
+    every entity, device and area carrying the label, plus any automation, script,
+    scene or group that references it. Home Assistant strips the label from all of
+    them on delete. Re-call with `confirm=True` to execute.
+
+    If the preview cannot be built, nothing is deleted. `label_id` comes from
+    `ha_get_registry(kind="label")`.
+    """
+    gate = _write_gate(ctx, "delete_label")
+    if gate is not None:
+        return gate
+    destructive_gate = _destructive_gate(ctx, "delete_label")
+    if destructive_gate is not None:
+        return destructive_gate
+
+    if not valid_label_id(label_id):
+        return LABEL_ID_ERROR
+
+    ws = _get_ws(ctx)
+    try:
+        label = next(
+            (lb for lb in await ws.list_label_registry() if lb.get("label_id") == label_id), None
+        )
+        if label is None:
+            return (
+                f"Error: no label with id `{label_id}`. "
+                'Use `ha_get_registry(kind="label")` to find the right one.'
+            )
+        entities = [
+            str(e.get("entity_id"))
+            for e in await ws.list_entity_registry()
+            if label_id in (e.get("labels") or [])
+        ]
+        devices = [
+            str(d.get("name_by_user") or d.get("name") or d.get("id"))
+            for d in await ws.list_device_registry()
+            if label_id in (d.get("labels") or [])
+        ]
+        areas = [
+            str(a.get("name") or a.get("area_id"))
+            for a in await ws.list_area_registry()
+            if label_id in (a.get("labels") or [])
+        ]
+        related = await ws.search_related("label", label_id)
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.delete_label FAILED preview label_id=%r: %s", label_id, exc)
+        return f"Error inspecting label (nothing was deleted): {exc}"
+
+    references = {k: v for k, v in related.items() if k in _REFERENCING_TYPES and v}
+
+    report = [
+        f"**{label.get('name', '—')}** (`{label_id}`)",
+        "",
+        _format_carriers("Entities", entities),
+        _format_carriers("Devices", devices),
+        _format_carriers("Areas", areas),
+    ]
+    if references:
+        report.extend(["", "Referenced by:", _format_references(references)])
+
+    if not confirm:
+        _audit.info(
+            "registry.delete_label DRY-RUN label_id=%r entities=%d devices=%d areas=%d refs=%d",
+            label_id,
+            len(entities),
+            len(devices),
+            len(areas),
+            sum(len(v) for v in references.values()),
+        )
+        return (
+            "**DRY RUN — nothing was deleted.**\n\n"
+            + "\n".join(report)
+            + "\n\nDeleting strips this label from everything above. "
+            "Re-call with `confirm=True` to execute this deletion."
+        )
+
+    _audit.info(
+        "registry.delete_label EXECUTE label_id=%r name=%r entities=%d devices=%d areas=%d",
+        label_id,
+        label.get("name"),
+        len(entities),
+        len(devices),
+        len(areas),
+    )
+    try:
+        await ws.delete_label(label_id)
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.delete_label FAILED label_id=%r error=%s", label_id, exc)
+        return f"Error deleting label: {exc}"
+
+    return "Deleted label:\n\n" + "\n".join(report)
+
+
 async def _update_labels(
     ctx: Context[Any, Any],
     kind: str,
