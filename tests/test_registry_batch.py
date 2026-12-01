@@ -233,3 +233,49 @@ class TestFailureAndAudit:
         caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
         await ha_disable_entity(_ctx(BatchWS()), ["light.a", "light.c"])
         assert any("dry_run=True" in r.getMessage() for r in _audit_records(caplog))
+
+
+class TestReviewFixes:
+    async def test_explicit_dry_run_on_single_id_previews(self) -> None:
+        ws = BatchWS()
+        ctx = _ctx(ws)
+        for result in (
+            await ha_disable_entity(ctx, "light.a", dry_run=True),
+            await ha_disable_entity(ctx, ["light.a"], dry_run=True),
+            await ha_assign_device_area(ctx, "d1", "hall", dry_run=True),
+            await ha_update_entity_labels(ctx, "light.a", add=["y"], dry_run=True),
+            await ha_rename_entity(ctx, "light.a", name="Lamp", dry_run=True),
+            await ha_rename_device(ctx, "d1", "New", dry_run=True),
+        ):
+            assert "NOTHING was written" in result
+        assert ws.write_calls == []
+
+    async def test_explicit_dry_run_with_new_entity_id_refused(self) -> None:
+        ws = BatchWS()
+        result = await ha_rename_entity(_ctx(ws), "light.a", new_entity_id="light.z", dry_run=True)
+        assert "Refused" in result
+        assert ws.calls == []
+
+    async def test_non_ha_exception_mid_batch_is_recorded(self) -> None:
+        class TimeoutWS(BatchWS):
+            async def update_entity_registry(
+                self, entity_id: str, **changes: Any
+            ) -> dict[str, Any]:
+                if entity_id == "light.a":
+                    raise TimeoutError("slow")
+                return await super().update_entity_registry(entity_id, **changes)
+
+        ws = TimeoutWS()
+        result = await ha_assign_entity_area(
+            _ctx(ws), ["light.a", "light.c"], "hall", dry_run=False
+        )
+        assert "1 applied, 0 unchanged, 1 failed" in result
+        assert [c[1]["entity_id"] for c in ws.write_calls] == ["light.c"]
+
+    async def test_unknown_label_in_remove_refuses_whole_batch(self) -> None:
+        ws = BatchWS()
+        result = await ha_update_entity_labels(
+            _ctx(ws), ["light.a", "light.b"], remove=["ghost"], dry_run=False
+        )
+        assert "Refused" in result and "`ghost`" in result
+        assert ws.write_calls == []

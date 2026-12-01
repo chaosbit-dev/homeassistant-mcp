@@ -205,7 +205,7 @@ async def _run_batch(
         listed = await (
             ws.list_entity_registry() if kind == "entity" else ws.list_device_registry()
         )
-    except HomeAssistantWSError as exc:
+    except Exception as exc:
         _audit.warning("registry.%s FAILED reading %s registry: %s", op, kind, exc)
         return f"Error reading {kind} registry: {exc}"
     rows = {str(r[key]): r for r in listed if r.get(key)}
@@ -219,7 +219,10 @@ async def _run_batch(
     for target in targets:
         if target not in rows:
             continue
-        step = plan(target, rows[target])
+        try:
+            step = plan(target, rows[target])
+        except Exception:
+            step = None
         if step is None:
             unreadable.append(target)
         else:
@@ -259,7 +262,7 @@ async def _run_batch(
                 await ws.update_entity_registry(target, **changes)
             else:
                 await ws.update_device_registry(target, **changes)
-        except HomeAssistantWSError as exc:
+        except Exception as exc:
             _audit.warning("registry.%s FAILED %s=%r error=%s", op, kind, target, exc)
             failed.append(f"- `{target}`: {exc}")
             continue
@@ -509,7 +512,7 @@ async def ha_rename_entity(
     name: str | None = None,
     new_entity_id: str | None = None,
     force: bool = False,
-    dry_run: bool = True,
+    dry_run: bool | None = None,
 ) -> str:
     """Rename an entity's friendly name and/or change its entity_id.
 
@@ -536,6 +539,13 @@ async def ha_rename_entity(
     if gate is not None:
         return gate
 
+    if isinstance(entity_id, str) and dry_run is True:
+        if new_entity_id is not None or name is None:
+            return (
+                "Refused: `dry_run=True` previews display-name changes only; an entity_id "
+                "change is previewed by its reference check (omit `dry_run`)."
+            )
+        entity_id, name = [{"id": entity_id, "name": name}], None
     if isinstance(entity_id, list):
         if new_entity_id is not None:
             return (
@@ -551,7 +561,7 @@ async def ha_rename_entity(
             return "Error: provide at least one `{id, name}` item."
         if (size := _batch_size_gate("rename_entity", len(names))) is not None:
             return size
-        if len(names) > 1:
+        if len(names) > 1 or dry_run is True:
             return await _run_batch(
                 ctx,
                 "rename_entity",
@@ -562,7 +572,7 @@ async def ha_rename_entity(
                     if row.get("name") != names[t]
                     else (row.get("name"), names[t], {})
                 ),
-                dry_run=dry_run,
+                dry_run=dry_run is not False,
             )
         ((entity_id, name),) = names.items()
 
@@ -639,7 +649,7 @@ async def ha_assign_entity_area(
     ctx: Context[Any, Any],
     entity_id: str | list[str],
     area_id: str,
-    dry_run: bool = True,
+    dry_run: bool | None = None,
 ) -> str:
     """Assign an entity to an area (or clear it with an empty string).
 
@@ -660,13 +670,15 @@ async def ha_assign_entity_area(
 
     ws = _get_ws(ctx)
     target = _normalize_area_id(area_id)
+    if isinstance(entity_id, str) and dry_run is True:
+        entity_id = [entity_id]
     if isinstance(entity_id, list):
         ids = _as_targets(entity_id)
         if not ids:
             return "Error: provide at least one entity id."
         if (size := _batch_size_gate("assign_entity_area", len(ids))) is not None:
             return size
-        if len(ids) > 1:
+        if len(ids) > 1 or dry_run is True:
             return await _run_batch(
                 ctx,
                 "assign_entity_area",
@@ -677,7 +689,7 @@ async def ha_assign_entity_area(
                     if row.get("area_id") != target
                     else (row.get("area_id"), target, {})
                 ),
-                dry_run=dry_run,
+                dry_run=dry_run is not False,
             )
         entity_id = ids[0]
     _audit.info("registry.assign_entity_area entity_id=%r area_id=%r", entity_id, target)
@@ -697,7 +709,7 @@ async def ha_disable_entity(
     ctx: Context[Any, Any],
     entity_id: str | list[str],
     disabled: bool = True,
-    dry_run: bool = True,
+    dry_run: bool | None = None,
 ) -> str:
     """Disable (or re-enable) an entity in the registry.
 
@@ -718,13 +730,15 @@ async def ha_disable_entity(
     ws = _get_ws(ctx)
     # HA's convention: "user" marks a human-disabled entity; null re-enables it.
     disabled_by = "user" if disabled else None
+    if isinstance(entity_id, str) and dry_run is True:
+        entity_id = [entity_id]
     if isinstance(entity_id, list):
         ids = _as_targets(entity_id)
         if not ids:
             return "Error: provide at least one entity id."
         if (size := _batch_size_gate("disable_entity", len(ids))) is not None:
             return size
-        if len(ids) > 1:
+        if len(ids) > 1 or dry_run is True:
             return await _run_batch(
                 ctx,
                 "disable_entity",
@@ -735,7 +749,7 @@ async def ha_disable_entity(
                     disabled_by,
                     {"disabled_by": disabled_by} if row.get("disabled_by") != disabled_by else {},
                 ),
-                dry_run=dry_run,
+                dry_run=dry_run is not False,
             )
         entity_id = ids[0]
     _audit.info("registry.disable_entity entity_id=%r disabled=%s", entity_id, disabled)
@@ -803,7 +817,7 @@ async def ha_assign_device_area(
     ctx: Context[Any, Any],
     device_id: str | list[str],
     area_id: str,
-    dry_run: bool = True,
+    dry_run: bool | None = None,
 ) -> str:
     """Assign a device to an area (or clear it with an empty string).
 
@@ -822,13 +836,15 @@ async def ha_assign_device_area(
 
     ws = _get_ws(ctx)
     target = _normalize_area_id(area_id)
+    if isinstance(device_id, str) and dry_run is True:
+        device_id = [device_id]
     if isinstance(device_id, list):
         ids = _as_targets(device_id)
         if not ids:
             return "Error: provide at least one device id."
         if (size := _batch_size_gate("assign_device_area", len(ids))) is not None:
             return size
-        if len(ids) > 1:
+        if len(ids) > 1 or dry_run is True:
             return await _run_batch(
                 ctx,
                 "assign_device_area",
@@ -839,7 +855,7 @@ async def ha_assign_device_area(
                     if row.get("area_id") != target
                     else (row.get("area_id"), target, {})
                 ),
-                dry_run=dry_run,
+                dry_run=dry_run is not False,
             )
         device_id = ids[0]
     _audit.info("registry.assign_device_area device_id=%r area_id=%r", device_id, target)
@@ -859,7 +875,7 @@ async def ha_rename_device(
     ctx: Context[Any, Any],
     device_id: str | list[dict[str, str]],
     name_by_user: str | None = None,
-    dry_run: bool = True,
+    dry_run: bool | None = None,
 ) -> str:
     """Set a device's user-facing name.
 
@@ -878,6 +894,8 @@ async def ha_rename_device(
     if gate is not None:
         return gate
 
+    if isinstance(device_id, str) and dry_run is True and name_by_user is not None:
+        device_id, name_by_user = [{"id": device_id, "name": name_by_user}], None
     if isinstance(device_id, list):
         if name_by_user is not None:
             return "Error: in a batch, give each item its own `name`; omit `name_by_user`."
@@ -888,7 +906,7 @@ async def ha_rename_device(
             return "Error: provide at least one `{id, name}` item."
         if (size := _batch_size_gate("rename_device", len(names))) is not None:
             return size
-        if len(names) > 1:
+        if len(names) > 1 or dry_run is True:
             return await _run_batch(
                 ctx,
                 "rename_device",
@@ -899,7 +917,7 @@ async def ha_rename_device(
                     names[t],
                     {"name_by_user": names[t]} if row.get("name_by_user") != names[t] else {},
                 ),
-                dry_run=dry_run,
+                dry_run=dry_run is not False,
             )
         ((device_id, name_by_user),) = names.items()
     if name_by_user is None:
@@ -1280,7 +1298,7 @@ async def _batch_labels(
     except HomeAssistantWSError as exc:
         _audit.warning("registry.%s FAILED reading label registry: %s", op, exc)
         return f"Error reading label registry: {exc}"
-    unknown = [a for a in add if a not in known]
+    unknown = [a for a in dict.fromkeys([*add, *remove]) if a not in known]
     problems = [f"unknown label id(s) {', '.join(f'`{u}`' for u in unknown)}"] if unknown else []
 
     def plan(target: str, row: dict[str, Any]) -> tuple[Any, Any, dict[str, Any]] | None:
@@ -1299,7 +1317,7 @@ async def _update_labels(
     target_id: str | list[str],
     add: list[str] | None,
     remove: list[str] | None,
-    dry_run: bool = True,
+    dry_run: bool | None = None,
 ) -> str:
     """Shared read-merge-send for entity and device labels.
 
@@ -1318,14 +1336,16 @@ async def _update_labels(
         return "Error: provide at least one label id in `add` or `remove`."
 
     ws = _get_ws(ctx)
+    if isinstance(target_id, str) and dry_run is True:
+        target_id = [target_id]
     if isinstance(target_id, list):
         ids = _as_targets(target_id)
         if not ids:
             return f"Error: provide at least one {kind} id."
         if (size := _batch_size_gate(op, len(ids))) is not None:
             return size
-        if len(ids) > 1:
-            return await _batch_labels(ctx, op, kind, ids, add, remove, dry_run)
+        if len(ids) > 1 or dry_run is True:
+            return await _batch_labels(ctx, op, kind, ids, add, remove, dry_run is not False)
         target_id = ids[0]
     try:
         known = {
@@ -1387,7 +1407,7 @@ async def ha_update_entity_labels(
     entity_id: str | list[str],
     add: list[str] | None = None,
     remove: list[str] | None = None,
-    dry_run: bool = True,
+    dry_run: bool | None = None,
 ) -> str:
     """Add and/or remove labels on an entity.
 
@@ -1412,7 +1432,7 @@ async def ha_update_device_labels(
     device_id: str | list[str],
     add: list[str] | None = None,
     remove: list[str] | None = None,
-    dry_run: bool = True,
+    dry_run: bool | None = None,
 ) -> str:
     """Add and/or remove labels on a device.
 
