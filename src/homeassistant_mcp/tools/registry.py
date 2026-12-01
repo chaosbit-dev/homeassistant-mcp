@@ -19,6 +19,7 @@ Gating (see `docs/registry-write-tools.md` §3):
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -144,6 +145,155 @@ def _format_references(references: dict[str, list[str]]) -> str:
         ids = ", ".join(f"`{i}`" for i in references[kind])
         parts.append(f"- **{kind}** ({len(references[kind])}): {ids}")
     return "\n".join(parts)
+
+
+# --- Batch writes -------------------------------------------------------------------------
+#
+# One shared helper for the tools that take `str | list[str]`. A single id keeps the
+# original direct-apply path; more than one id previews first (`dry_run=True`) and
+# applies only on `dry_run=False`. Each target registry is read once per batch.
+
+BATCH_LIMIT = 100
+
+# (target id, its current registry row) -> (before, after, changes), or None when the row
+# cannot be planned. An empty `changes` means "No change".
+_Plan = Callable[[str, dict[str, Any]], tuple[Any, Any, dict[str, Any]] | None]
+
+
+def _as_targets(value: str | list[str]) -> list[str]:
+    """Normalise an id or id list: strip, drop blanks, dedupe, keep order."""
+    items = [value] if isinstance(value, str) else value
+    return list(dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()))
+
+
+def _show(value: Any) -> str:
+    if value is None or value == "" or value == []:
+        return "—"
+    if isinstance(value, list):
+        return _format_label_ids(value)
+    return f"`{value}`" if isinstance(value, str) else str(value)
+
+
+def _batch_size_gate(op: str, count: int) -> str | None:
+    if count > BATCH_LIMIT:
+        _audit.warning(
+            "registry.%s REFUSED targets=%d — over the %d limit", op, count, BATCH_LIMIT
+        )
+        return f"Refused: {count} targets exceeds the batch limit of {BATCH_LIMIT}. Split it up."
+    return None
+
+
+async def _run_batch(
+    ctx: Context[Any, Any],
+    op: str,
+    kind: str,
+    targets: list[str],
+    plan: _Plan,
+    *,
+    dry_run: bool,
+    problems: list[str] | None = None,
+) -> str:
+    """Plan every target against ONE read of its registry, then preview or apply.
+
+    Everything is validated before the first write: any unknown target, unplannable row or
+    caller-supplied problem refuses the whole batch. On apply, a failing target is recorded
+    and the rest continue.
+    """
+    ws = _get_ws(ctx)
+    key = "entity_id" if kind == "entity" else "id"
+    try:
+        listed = await (
+            ws.list_entity_registry() if kind == "entity" else ws.list_device_registry()
+        )
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.%s FAILED reading %s registry: %s", op, kind, exc)
+        return f"Error reading {kind} registry: {exc}"
+    rows = {str(r[key]): r for r in listed if r.get(key)}
+
+    issues = list(problems or [])
+    unknown = [t for t in targets if t not in rows]
+    if unknown:
+        issues.append(f"unknown {kind} id(s) {', '.join(f'`{t}`' for t in unknown)}")
+    planned: list[tuple[str, Any, Any, dict[str, Any]]] = []
+    unreadable: list[str] = []
+    for target in targets:
+        if target not in rows:
+            continue
+        step = plan(target, rows[target])
+        if step is None:
+            unreadable.append(target)
+        else:
+            planned.append((target, *step))
+    if unreadable:
+        issues.append(
+            f"could not read the current value of {kind} {', '.join(f'`{t}`' for t in unreadable)}"
+        )
+    if issues:
+        _audit.warning("registry.%s REFUSED targets=%d — %s", op, len(targets), "; ".join(issues))
+        return f"Refused, nothing written: {'; '.join(issues)}."
+
+    changing = [p for p in planned if p[3]]
+    lines = [
+        f"- `{t}`: {_show(b)} → {_show(a)}" if c else f"- `{t}`: No change ({_show(b)})"
+        for t, b, a, c in planned
+    ]
+    unchanged = len(planned) - len(changing)
+    if dry_run:
+        _audit.info(
+            "registry.%s targets=%d applied=0 failed=0 dry_run=True would_change=%d",
+            op,
+            len(planned),
+            len(changing),
+        )
+        return (
+            f"Preview of {op} ({len(planned)} targets, {len(changing)} would change, "
+            f"{unchanged} unchanged). NOTHING was written. Re-call with `dry_run=False` "
+            "to apply.\n\n" + "\n".join(lines)
+        )
+
+    failed: list[str] = []
+    applied = 0
+    for target, before, after, changes in changing:
+        try:
+            if kind == "entity":
+                await ws.update_entity_registry(target, **changes)
+            else:
+                await ws.update_device_registry(target, **changes)
+        except HomeAssistantWSError as exc:
+            _audit.warning("registry.%s FAILED %s=%r error=%s", op, kind, target, exc)
+            failed.append(f"- `{target}`: {exc}")
+            continue
+        applied += 1
+        _audit.info("registry.%s %s=%r before=%r after=%r", op, kind, target, before, after)
+    _audit.info(
+        "registry.%s targets=%d applied=%d failed=%d dry_run=False",
+        op,
+        len(planned),
+        applied,
+        len(failed),
+    )
+    report = (
+        f"Applied {op}: {len(planned)} targets — {applied} applied, {unchanged} unchanged, "
+        f"{len(failed)} failed.\n\n" + "\n".join(lines)
+    )
+    if failed:
+        report += "\n\nFailed:\n" + "\n".join(failed)
+    return report
+
+
+def _parse_rename_items(items: list[Any]) -> tuple[dict[str, str], str | None]:
+    """Validate a `[{id, name}, ...]` list. Returns ({id: name}, error)."""
+    names: dict[str, str] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return {}, f"each rename item must be an object with `id` and `name` (got {item!r})."
+        target, name = item.get("id"), item.get("name")
+        if not isinstance(target, str) or not target.strip() or not isinstance(name, str):
+            return {}, f"each rename item needs a string `id` and `name` (got {item!r})."
+        if target.strip() in names:
+            return {}, f"duplicate id `{target.strip()}` in the rename list."
+        names[target.strip()] = name
+    return names, None
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -355,10 +505,11 @@ async def ha_get_registry(
 @mcp.tool(annotations=WRITE_ACTION)
 async def ha_rename_entity(
     ctx: Context[Any, Any],
-    entity_id: str,
+    entity_id: str | list[dict[str, str]],
     name: str | None = None,
     new_entity_id: str | None = None,
     force: bool = False,
+    dry_run: bool = True,
 ) -> str:
     """Rename an entity's friendly name and/or change its entity_id.
 
@@ -375,10 +526,45 @@ async def ha_rename_entity(
     overrides — only after you have handled every reference reported.
 
     Example: entity_id="media_player.denon_avr_x3800h", name="Living Room Receiver"
+
+    BATCH (display names only): pass `entity_id` as a list of `{"id": ..., "name": ...}`
+    objects. With more than one item nothing is written until you re-call with
+    `dry_run=False` (the default previews each before/after). A list cannot be combined
+    with `new_entity_id`; entity_id changes stay single-call. Max 100 per call.
     """
     gate = _write_gate(ctx, "rename_entity")
     if gate is not None:
         return gate
+
+    if isinstance(entity_id, list):
+        if new_entity_id is not None:
+            return (
+                "Refused: batch rename changes display names only. `new_entity_id` "
+                "(with its reference check) must be a single-entity call."
+            )
+        if name is not None:
+            return "Error: in a batch, give each item its own `name`; omit the top-level `name`."
+        names, bad = _parse_rename_items(entity_id)
+        if bad is not None:
+            return f"Error: {bad}"
+        if not names:
+            return "Error: provide at least one `{id, name}` item."
+        if (size := _batch_size_gate("rename_entity", len(names))) is not None:
+            return size
+        if len(names) > 1:
+            return await _run_batch(
+                ctx,
+                "rename_entity",
+                "entity",
+                list(names),
+                lambda t, row: (
+                    (row.get("name"), names[t], {"name": names[t]})
+                    if row.get("name") != names[t]
+                    else (row.get("name"), names[t], {})
+                ),
+                dry_run=dry_run,
+            )
+        ((entity_id, name),) = names.items()
 
     if name is None and new_entity_id is None:
         return "Error: provide at least one of `name` or `new_entity_id`."
@@ -451,8 +637,9 @@ async def ha_rename_entity(
 @mcp.tool(annotations=WRITE_ACTION)
 async def ha_assign_entity_area(
     ctx: Context[Any, Any],
-    entity_id: str,
+    entity_id: str | list[str],
     area_id: str,
+    dry_run: bool = True,
 ) -> str:
     """Assign an entity to an area (or clear it with an empty string).
 
@@ -463,6 +650,9 @@ async def ha_assign_entity_area(
     Pass `area_id=""` to unassign the entity from its area.
 
     This overrides the area the entity would otherwise inherit from its device.
+
+    `entity_id` may be a list (max 100). With more than one entity the call is a
+    PREVIEW (each entity's current and new area) until re-called with `dry_run=False`.
     """
     gate = _write_gate(ctx, "assign_entity_area")
     if gate is not None:
@@ -470,6 +660,26 @@ async def ha_assign_entity_area(
 
     ws = _get_ws(ctx)
     target = _normalize_area_id(area_id)
+    if isinstance(entity_id, list):
+        ids = _as_targets(entity_id)
+        if not ids:
+            return "Error: provide at least one entity id."
+        if (size := _batch_size_gate("assign_entity_area", len(ids))) is not None:
+            return size
+        if len(ids) > 1:
+            return await _run_batch(
+                ctx,
+                "assign_entity_area",
+                "entity",
+                ids,
+                lambda t, row: (
+                    (row.get("area_id"), target, {"area_id": target})
+                    if row.get("area_id") != target
+                    else (row.get("area_id"), target, {})
+                ),
+                dry_run=dry_run,
+            )
+        entity_id = ids[0]
     _audit.info("registry.assign_entity_area entity_id=%r area_id=%r", entity_id, target)
     try:
         entry = await ws.update_entity_registry(entity_id, area_id=target)
@@ -485,8 +695,9 @@ async def ha_assign_entity_area(
 @mcp.tool(annotations=WRITE_ACTION)
 async def ha_disable_entity(
     ctx: Context[Any, Any],
-    entity_id: str,
+    entity_id: str | list[str],
     disabled: bool = True,
+    dry_run: bool = True,
 ) -> str:
     """Disable (or re-enable) an entity in the registry.
 
@@ -495,6 +706,10 @@ async def ha_disable_entity(
     A disabled entity stops updating and disappears from state queries, but is NOT
     deleted — pass `disabled=False` to bring it back. This is the safe way to
     retire a dead or duplicate entity without touching its integration.
+
+    `entity_id` may be a list (max 100). With more than one entity the call is a
+    PREVIEW (each entity's current and new `disabled_by`) until re-called with
+    `dry_run=False`.
     """
     gate = _write_gate(ctx, "disable_entity")
     if gate is not None:
@@ -503,6 +718,26 @@ async def ha_disable_entity(
     ws = _get_ws(ctx)
     # HA's convention: "user" marks a human-disabled entity; null re-enables it.
     disabled_by = "user" if disabled else None
+    if isinstance(entity_id, list):
+        ids = _as_targets(entity_id)
+        if not ids:
+            return "Error: provide at least one entity id."
+        if (size := _batch_size_gate("disable_entity", len(ids))) is not None:
+            return size
+        if len(ids) > 1:
+            return await _run_batch(
+                ctx,
+                "disable_entity",
+                "entity",
+                ids,
+                lambda t, row: (
+                    row.get("disabled_by"),
+                    disabled_by,
+                    {"disabled_by": disabled_by} if row.get("disabled_by") != disabled_by else {},
+                ),
+                dry_run=dry_run,
+            )
+        entity_id = ids[0]
     _audit.info("registry.disable_entity entity_id=%r disabled=%s", entity_id, disabled)
     try:
         await ws.update_entity_registry(entity_id, disabled_by=disabled_by)
@@ -566,8 +801,9 @@ async def ha_rename_area(ctx: Context[Any, Any], area_id: str, name: str) -> str
 @mcp.tool(annotations=WRITE_ACTION)
 async def ha_assign_device_area(
     ctx: Context[Any, Any],
-    device_id: str,
+    device_id: str | list[str],
     area_id: str,
+    dry_run: bool = True,
 ) -> str:
     """Assign a device to an area (or clear it with an empty string).
 
@@ -576,6 +812,9 @@ async def ha_assign_device_area(
     Prefer this over `ha_assign_entity_area` when a device owns several entities —
     they inherit the device's area unless individually overridden. Get `device_id`
     from `ha_get_registry(kind="device")` and `area_id` from `kind="area"`.
+
+    `device_id` may be a list (max 100). With more than one device the call is a
+    PREVIEW (each device's current and new area) until re-called with `dry_run=False`.
     """
     gate = _write_gate(ctx, "assign_device_area")
     if gate is not None:
@@ -583,6 +822,26 @@ async def ha_assign_device_area(
 
     ws = _get_ws(ctx)
     target = _normalize_area_id(area_id)
+    if isinstance(device_id, list):
+        ids = _as_targets(device_id)
+        if not ids:
+            return "Error: provide at least one device id."
+        if (size := _batch_size_gate("assign_device_area", len(ids))) is not None:
+            return size
+        if len(ids) > 1:
+            return await _run_batch(
+                ctx,
+                "assign_device_area",
+                "device",
+                ids,
+                lambda t, row: (
+                    (row.get("area_id"), target, {"area_id": target})
+                    if row.get("area_id") != target
+                    else (row.get("area_id"), target, {})
+                ),
+                dry_run=dry_run,
+            )
+        device_id = ids[0]
     _audit.info("registry.assign_device_area device_id=%r area_id=%r", device_id, target)
     try:
         device = await ws.update_device_registry(device_id, area_id=target)
@@ -598,8 +857,9 @@ async def ha_assign_device_area(
 @mcp.tool(annotations=WRITE_ACTION)
 async def ha_rename_device(
     ctx: Context[Any, Any],
-    device_id: str,
-    name_by_user: str,
+    device_id: str | list[dict[str, str]],
+    name_by_user: str | None = None,
+    dry_run: bool = True,
 ) -> str:
     """Set a device's user-facing name.
 
@@ -610,10 +870,40 @@ async def ha_rename_device(
     any entity_id, so nothing breaks.
 
     Example: device_id="abc123", name_by_user="Living Room Receiver"
+
+    BATCH: pass `device_id` as a list of `{"id": ..., "name": ...}` objects (max 100).
+    With more than one item nothing is written until you re-call with `dry_run=False`.
     """
     gate = _write_gate(ctx, "rename_device")
     if gate is not None:
         return gate
+
+    if isinstance(device_id, list):
+        if name_by_user is not None:
+            return "Error: in a batch, give each item its own `name`; omit `name_by_user`."
+        names, bad = _parse_rename_items(device_id)
+        if bad is not None:
+            return f"Error: {bad}"
+        if not names:
+            return "Error: provide at least one `{id, name}` item."
+        if (size := _batch_size_gate("rename_device", len(names))) is not None:
+            return size
+        if len(names) > 1:
+            return await _run_batch(
+                ctx,
+                "rename_device",
+                "device",
+                list(names),
+                lambda t, row: (
+                    row.get("name_by_user"),
+                    names[t],
+                    {"name_by_user": names[t]} if row.get("name_by_user") != names[t] else {},
+                ),
+                dry_run=dry_run,
+            )
+        ((device_id, name_by_user),) = names.items()
+    if name_by_user is None:
+        return "Error: provide `name_by_user`."
 
     ws = _get_ws(ctx)
     _audit.info("registry.rename_device device_id=%r name_by_user=%r", device_id, name_by_user)
@@ -971,12 +1261,45 @@ async def ha_delete_label(
     return "Deleted label:\n\n" + "\n".join(report)
 
 
+async def _batch_labels(
+    ctx: Context[Any, Any],
+    op: str,
+    kind: str,
+    ids: list[str],
+    add: list[str],
+    remove: list[str],
+    dry_run: bool,
+) -> str:
+    """Batch of `_update_labels`: merge per target, never send a bare list."""
+    try:
+        known = {
+            str(lb["label_id"])
+            for lb in await _get_ws(ctx).list_label_registry()
+            if lb.get("label_id")
+        }
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.%s FAILED reading label registry: %s", op, exc)
+        return f"Error reading label registry: {exc}"
+    unknown = [a for a in add if a not in known]
+    problems = [f"unknown label id(s) {', '.join(f'`{u}`' for u in unknown)}"] if unknown else []
+
+    def plan(target: str, row: dict[str, Any]) -> tuple[Any, Any, dict[str, Any]] | None:
+        if not isinstance(row.get("labels"), list):
+            return None
+        current = [str(label) for label in row["labels"]]
+        merged = _merge_labels(current, add, remove)
+        return current, merged, {} if merged == current else {"labels": merged}
+
+    return await _run_batch(ctx, op, kind, ids, plan, dry_run=dry_run, problems=problems)
+
+
 async def _update_labels(
     ctx: Context[Any, Any],
     kind: str,
-    target_id: str,
+    target_id: str | list[str],
     add: list[str] | None,
     remove: list[str] | None,
+    dry_run: bool = True,
 ) -> str:
     """Shared read-merge-send for entity and device labels.
 
@@ -995,6 +1318,15 @@ async def _update_labels(
         return "Error: provide at least one label id in `add` or `remove`."
 
     ws = _get_ws(ctx)
+    if isinstance(target_id, list):
+        ids = _as_targets(target_id)
+        if not ids:
+            return f"Error: provide at least one {kind} id."
+        if (size := _batch_size_gate(op, len(ids))) is not None:
+            return size
+        if len(ids) > 1:
+            return await _batch_labels(ctx, op, kind, ids, add, remove, dry_run)
+        target_id = ids[0]
     try:
         known = {
             str(lb["label_id"]) for lb in await ws.list_label_registry() if lb.get("label_id")
@@ -1052,9 +1384,10 @@ async def _update_labels(
 @mcp.tool(annotations=WRITE_ACTION)
 async def ha_update_entity_labels(
     ctx: Context[Any, Any],
-    entity_id: str,
+    entity_id: str | list[str],
     add: list[str] | None = None,
     remove: list[str] | None = None,
+    dry_run: bool = True,
 ) -> str:
     """Add and/or remove labels on an entity.
 
@@ -1065,16 +1398,21 @@ async def ha_update_entity_labels(
     merged list. Takes `label_id`s (see `ha_get_registry(kind="label")`), not names.
     Refuses on an unknown label id or an entity it cannot read; skips the write when
     nothing would change.
+
+    `entity_id` may be a list (max 100); each target is merged separately. With more
+    than one entity the call is a PREVIEW (before/after labels per entity) until
+    re-called with `dry_run=False`.
     """
-    return await _update_labels(ctx, "entity", entity_id, add, remove)
+    return await _update_labels(ctx, "entity", entity_id, add, remove, dry_run)
 
 
 @mcp.tool(annotations=WRITE_ACTION)
 async def ha_update_device_labels(
     ctx: Context[Any, Any],
-    device_id: str,
+    device_id: str | list[str],
     add: list[str] | None = None,
     remove: list[str] | None = None,
+    dry_run: bool = True,
 ) -> str:
     """Add and/or remove labels on a device.
 
@@ -1082,6 +1420,7 @@ async def ha_update_device_labels(
 
     Same read-merge-send behaviour as `ha_update_entity_labels`: HA replaces the
     whole `labels` list, so the merged list is sent. Get `device_id` from
-    `ha_get_registry(kind="device")`.
+    `ha_get_registry(kind="device")`. `device_id` may be a list (max 100) and then
+    previews until re-called with `dry_run=False`.
     """
-    return await _update_labels(ctx, "device", device_id, add, remove)
+    return await _update_labels(ctx, "device", device_id, add, remove, dry_run)
