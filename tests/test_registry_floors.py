@@ -65,7 +65,7 @@ class TestGetRegistry:
         result = await ha_get_registry(_ctx(LabelWS()), kind="area")
         assert "| Area | Area ID | Floor | Labels |" in result
         assert "| Kitchen | `kitchen` | `ground` | `a` |" in result
-        assert "| Hall | `hall` | `—` | — |" in result
+        assert "| Hall | `hall` | — | — |" in result
 
     async def test_error_text_names_floor(self) -> None:
         assert "floor" in await ha_get_registry(_ctx(LabelWS()), kind="nope")
@@ -79,6 +79,11 @@ class TestCreateFloor:
         assert "`upstairs`" in result
         assert ws.calls == [("create_floor", {"name": "Upstairs", "level": 1})]
         assert any("registry.create_floor" in r.message for r in caplog.records)
+
+    async def test_empty_name_refused(self) -> None:
+        ws = LabelWS()
+        assert "must not be empty" in await ha_create_floor(_ctx(ws), "  ")
+        assert ws.calls == []
 
     async def test_failure_warns(self, caplog: pytest.LogCaptureFixture) -> None:
         ws = LabelWS(raises=HomeAssistantCommandError("invalid_format", "bad"))
@@ -97,6 +102,16 @@ class TestAssignAreaFloor:
         assert _area_updates(ws) == [{"area_id": "kitchen", "floor_id": "upstairs"}]
         assert any("registry.assign_area_floor" in r.message for r in caplog.records)
 
+    async def test_padded_floor_id_is_normalised_before_send(self) -> None:
+        ws = LabelWS()
+        await ha_assign_area_floor(_ctx(ws), "kitchen", "  upstairs ")
+        assert _area_updates(ws) == [{"area_id": "kitchen", "floor_id": "upstairs"}]
+
+    async def test_whitespace_floor_clears(self) -> None:
+        ws = LabelWS()
+        await ha_assign_area_floor(_ctx(ws), "kitchen", "   ")
+        assert _area_updates(ws) == [{"area_id": "kitchen", "floor_id": ""}]
+
     async def test_empty_floor_clears(self) -> None:
         ws = LabelWS()
         result = await ha_assign_area_floor(_ctx(ws), "kitchen", "")
@@ -109,20 +124,20 @@ class TestAssignAreaFloor:
         with caplog.at_level(logging.INFO, logger=AUDIT):
             result = await ha_assign_area_floor(_ctx(ws), "kitchen", "nope")
         assert "unknown floor" in result
-        assert ws.write_calls == []
+        assert _area_updates(ws) == []
         assert any(r.levelno == logging.WARNING and "REFUSED" in r.message for r in caplog.records)
 
     async def test_unknown_area_refused(self) -> None:
         ws = LabelWS()
         result = await ha_assign_area_floor(_ctx(ws), "nope", "upstairs")
         assert "unknown area" in result
-        assert ws.write_calls == []
+        assert _area_updates(ws) == []
 
     async def test_read_error_blocks_write(self) -> None:
         ws = LabelWS(areas_raise=HomeAssistantCommandError("x", "boom"))
         result = await ha_assign_area_floor(_ctx(ws), "kitchen", "upstairs")
         assert "Error reading" in result
-        assert ws.write_calls == []
+        assert _area_updates(ws) == []
 
     async def test_write_failure_warns(self, caplog: pytest.LogCaptureFixture) -> None:
         ws = LabelWS(write_raises=HomeAssistantCommandError("x", "boom"))
@@ -150,21 +165,21 @@ class TestUpdateAreaLabels:
         ws = LabelWS()
         result = await ha_update_area_labels(_ctx(ws), "kitchen", add=["a"])
         assert "No change" in result
-        assert ws.write_calls == []
+        assert _area_updates(ws) == []
 
     async def test_unknown_label_refused(self, caplog: pytest.LogCaptureFixture) -> None:
         ws = LabelWS()
         with caplog.at_level(logging.INFO, logger=AUDIT):
             result = await ha_update_area_labels(_ctx(ws), "kitchen", add=["zzz"])
         assert "unknown label id" in result
-        assert ws.write_calls == []
+        assert _area_updates(ws) == []
         assert any(r.levelno == logging.WARNING and "REFUSED" in r.message for r in caplog.records)
 
     async def test_unknown_area_refused(self) -> None:
         ws = LabelWS()
         result = await ha_update_area_labels(_ctx(ws), "nope", add=["a"])
         assert "Refused" in result and "nope" in result
-        assert ws.write_calls == []
+        assert _area_updates(ws) == []
 
     async def test_area_without_labels_key_refused(self) -> None:
         class NoLabels(LabelWS):
@@ -174,7 +189,7 @@ class TestUpdateAreaLabels:
         ws = NoLabels()
         result = await ha_update_area_labels(_ctx(ws), "kitchen", add=["a"])
         assert "Refused" in result
-        assert ws.write_calls == []
+        assert _area_updates(ws) == []
 
     async def test_needs_a_label(self) -> None:
         ws = LabelWS()

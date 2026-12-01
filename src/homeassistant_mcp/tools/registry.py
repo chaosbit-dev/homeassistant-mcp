@@ -396,6 +396,10 @@ def _format_label_ids(labels: Any) -> str:
     return ", ".join(f"`{label}`" for label in labels)
 
 
+def _format_floor_id(floor_id: Any) -> str:
+    return f"`{floor_id}`" if floor_id else "—"
+
+
 def _merge_labels(current: list[str], add: list[str], remove: list[str]) -> list[str]:
     """current + add - remove, deduped, order kept."""
     drop = set(remove)
@@ -532,7 +536,7 @@ async def ha_get_registry(
         for r in sorted(rows, key=lambda a: str(a.get("name", ""))):
             lines.append(
                 f"| {r.get('name', '—')} | `{r.get('area_id', '—')}` "
-                f"| `{r.get('floor_id') or '—'}` | {_format_label_ids(r.get('labels'))} |"
+                f"| {_format_floor_id(r.get('floor_id'))} | {_format_label_ids(r.get('labels'))} |"
             )
     elif kind == "device":
         lines = [
@@ -888,6 +892,10 @@ async def ha_create_floor(ctx: Context[Any, Any], name: str, level: int | None =
     if gate is not None:
         return gate
 
+    name = name.strip()
+    if not name:
+        return "Error: `name` must not be empty."
+
     ws = _get_ws(ctx)
     _audit.info("registry.create_floor name=%r level=%r", name, level)
     try:
@@ -939,7 +947,7 @@ async def ha_assign_area_floor(ctx: Context[Any, Any], area_id: str, floor_id: s
 
     _audit.info("registry.assign_area_floor area_id=%r floor_id=%r", area_id, new_floor)
     try:
-        await ws.update_area(area_id, floor_id=floor_id.strip())
+        await ws.update_area(area_id, floor_id=new_floor or "")
     except HomeAssistantWSError as exc:
         _audit.warning("registry.assign_area_floor FAILED area_id=%r error=%s", area_id, exc)
         return f"Error assigning area to floor: {exc}"
