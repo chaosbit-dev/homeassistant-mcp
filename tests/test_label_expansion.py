@@ -28,6 +28,9 @@ ENTITIES: dict[str, tuple[str | None, str | None, set[str]]] = {
     "light.desk": (None, None, {"night"}),  # labelled directly
     "light.lamp": ("d1", None, set()),  # on the labelled device d1
     "sensor.lamp_power": ("d1", None, set()),  # on d1 too
+    # On d1 but with its own area: HA skips it when d1 is reached through a label, so the
+    # preview includes it deliberately (a superset, never an undercount).
+    "light.lamp_shelf": ("d1", "attic", set()),
     "light.porch": (None, "porch", set()),  # in the labelled area
     "switch.porch_heater": ("d2", None, set()),  # device d2 sits in the labelled area
     "light.attic": (None, "attic", set()),  # unrelated
@@ -81,16 +84,16 @@ async def _resolve(data: dict[str, Any], ha: _FakeHA | None = None) -> list[str]
 
 
 async def test_label_on_entity_resolves_the_entity() -> None:
-    assert await _resolve({"label_id": "night"}) == [
-        "light.desk",
-        "light.lamp",
-        "sensor.lamp_power",
-    ]
+    assert "light.desk" in await _resolve({"label_id": "night"})
 
 
 async def test_label_on_device_resolves_the_devices_entities() -> None:
     resolved = await _resolve({"label_id": "night"})
     assert {"light.lamp", "sensor.lamp_power"} <= set(resolved)
+
+
+async def test_device_entity_with_its_own_area_is_kept_as_a_superset() -> None:
+    assert "light.lamp_shelf" in await _resolve({"label_id": "night"})
 
 
 async def test_label_on_area_resolves_the_areas_entities_and_devices() -> None:
@@ -110,6 +113,7 @@ async def test_labels_and_other_groups_union_without_duplicates() -> None:
         "light.desk",
         "light.lamp",
         "sensor.lamp_power",
+        "light.lamp_shelf",
         "light.porch",
         "switch.porch_heater",
     ]
@@ -149,8 +153,8 @@ async def test_audit_count_includes_device_and_area_entities(
         )
     finally:
         await ha.stop()
-    assert "Targets resolved (3)" in out
+    assert "Targets resolved (4)" in out
     assert "`sensor.lamp_power`" in out
     msgs = [r.getMessage() for r in caplog.records if r.name == "homeassistant_mcp.audit"]
     assert len(msgs) == 1
-    assert "resolved=3" in msgs[0]
+    assert "resolved=4" in msgs[0]
