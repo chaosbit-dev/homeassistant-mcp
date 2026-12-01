@@ -121,11 +121,11 @@ def audit_call(
     if ids is None:
         resolved = "resolved=unknown"
     else:
-        shown = ", ".join(ids[:AUDIT_ID_LIMIT])
+        shown = ", ".join(repr(i) for i in ids[:AUDIT_ID_LIMIT])
         more = f" (+{len(ids) - AUDIT_ID_LIMIT} more)" if len(ids) > AUDIT_ID_LIMIT else ""
         resolved = f"resolved={len(ids)} ids=[{shown}]{more}"
-    line = "%s %s.%s target_keys=%s %s dry_run=%s"
-    args = (tool, domain, service, keys, resolved, dry_run)
+    line = "%s %r target_keys=%s %s dry_run=%s"
+    args = (tool, f"{domain}.{service}", keys, resolved, dry_run)
     if error is None:
         _audit.info(line, *args)
     else:

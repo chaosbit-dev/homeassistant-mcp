@@ -55,7 +55,7 @@ async def test_label_target_resolved_and_listed(
     records = _audit_records(caplog)
     assert len(records) == 1
     msg = records[0].getMessage()
-    assert "ha_call_service light.turn_off" in msg
+    assert "ha_call_service 'light.turn_off'" in msg
     assert "resolved=2" in msg
     assert "tts-message" not in msg
 
@@ -162,7 +162,7 @@ async def test_toggle_and_set_automation_audited_and_failure_warns(
     respx.post(f"{BASE}/services/light/toggle").mock(return_value=httpx.Response(200, json=[]))
     await ha_toggle(ctx, "light.a")
     assert len(_audit_records(caplog)) == 1
-    assert "ha_toggle light.toggle" in _audit_records(caplog)[0].getMessage()
+    assert "ha_toggle 'light.toggle'" in _audit_records(caplog)[0].getMessage()
 
     caplog.clear()
     respx.post(f"{BASE}/services/automation/turn_off").mock(return_value=httpx.Response(500))
@@ -187,7 +187,7 @@ async def test_trigger_automation_audited_and_failure_warns(
     await ha_trigger_automation(ctx, "automation.x")
     recs = _audit_records(caplog)
     assert len(recs) == 1
-    assert "ha_trigger_automation automation.trigger" in recs[0].getMessage()
+    assert "ha_trigger_automation 'automation.trigger'" in recs[0].getMessage()
     assert recs[0].levelno == logging.INFO
 
     caplog.clear()
@@ -201,3 +201,18 @@ async def test_trigger_automation_audited_and_failure_warns(
     assert recs[0].levelno == logging.WARNING
     assert "status=400" in recs[0].getMessage()
     assert "secret-token" not in recs[0].getMessage()
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("domain", "entity_id"),
+    [("light", "light.a\nFORGED LINE"), ("light\nFORGED LINE", "light.a")],
+)
+async def test_newline_in_caller_input_cannot_forge_audit_line(
+    ctx: Any, caplog: pytest.LogCaptureFixture, domain: str, entity_id: str
+) -> None:
+    caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
+    await ha_call_service(ctx, domain, "turn_off", entity_id=entity_id, dry_run=True)
+    recs = _audit_records(caplog)
+    assert len(recs) == 1
+    assert "\n" not in recs[0].getMessage()
