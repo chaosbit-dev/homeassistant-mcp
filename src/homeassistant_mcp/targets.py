@@ -12,6 +12,8 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -35,6 +37,13 @@ AUDIT_ID_LIMIT = 20
 
 class TargetError(ValueError):
     """A target id is invalid, or resolution failed."""
+
+
+def describe_error(exc: BaseException) -> str:
+    """Exception type and HTTP status only: HA error bodies can echo service data."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{type(exc).__name__} status={exc.response.status_code}"
+    return type(exc).__name__
 
 
 def split_ids(value: Any) -> list[str]:
@@ -91,7 +100,7 @@ async def resolve_targets(ha: HomeAssistantClient, data: dict[str, Any]) -> list
             found = json.loads(raw)
             resolved += [str(e) for e in found]
         except Exception as exc:
-            raise TargetError(f"could not resolve group targets: {exc}") from exc
+            raise TargetError(f"could not resolve group targets: {describe_error(exc)}") from exc
     return list(dict.fromkeys(resolved))
 
 

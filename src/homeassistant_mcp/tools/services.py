@@ -15,6 +15,7 @@ from homeassistant_mcp.server import mcp
 from homeassistant_mcp.targets import (
     TargetError,
     audit_call,
+    describe_error,
     group_targets,
     resolve_targets,
     split_ids,
@@ -112,7 +113,9 @@ async def ha_call_service(
             resolved = await resolve_targets(ha, service_data)
         except TargetError as exc:
             if dry_run:
-                audit_call(tool, domain, service, keys, None, dry_run=True, error=str(exc))
+                audit_call(
+                    tool, domain, service, keys, None, dry_run=True, error=describe_error(exc)
+                )
                 return f"Error: {exc}"
             resolved = None
             note = f"Note: target preview failed ({exc}); calling the service anyway."
@@ -133,7 +136,7 @@ async def ha_call_service(
     try:
         result = await ha.call_service(domain, service, service_data)
     except Exception as exc:
-        audit_call(tool, domain, service, keys, resolved, error=str(exc))
+        audit_call(tool, domain, service, keys, resolved, error=describe_error(exc))
         raise
     audit_call(tool, domain, service, keys, resolved)
 
@@ -169,7 +172,7 @@ async def ha_toggle(
     try:
         result = await ha.call_service(domain, service, {"entity_id": entity_id})
     except Exception as exc:
-        audit_call("ha_toggle", domain, service, ["entity_id"], ids, error=str(exc))
+        audit_call("ha_toggle", domain, service, ["entity_id"], ids, error=describe_error(exc))
         raise
     audit_call("ha_toggle", domain, service, ["entity_id"], ids)
     return _format_service_result(domain, service, entity_id, result)

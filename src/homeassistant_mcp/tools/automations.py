@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient
 
 from homeassistant_mcp.server import mcp
-from homeassistant_mcp.targets import audit_call, split_ids
+from homeassistant_mcp.targets import audit_call, describe_error, split_ids
 
 WRITE_ACTION = ToolAnnotations(
     read_only_hint=False,
@@ -104,7 +104,12 @@ async def ha_trigger_automation(
         )
     except Exception as exc:
         audit_call(
-            "ha_trigger_automation", "automation", "trigger", ["entity_id"], ids, error=str(exc)
+            "ha_trigger_automation",
+            "automation",
+            "trigger",
+            ["entity_id"],
+            ids,
+            error=describe_error(exc),
         )
         raise
     audit_call("ha_trigger_automation", "automation", "trigger", ["entity_id"], ids)
@@ -145,7 +150,14 @@ async def ha_set_automation(
     try:
         await ha.call_service("automation", service, {"entity_id": entity_id})
     except Exception as exc:
-        audit_call("ha_set_automation", "automation", service, ["entity_id"], ids, error=str(exc))
+        audit_call(
+            "ha_set_automation",
+            "automation",
+            service,
+            ["entity_id"],
+            ids,
+            error=describe_error(exc),
+        )
         raise
     audit_call("ha_set_automation", "automation", service, ["entity_id"], ids)
 

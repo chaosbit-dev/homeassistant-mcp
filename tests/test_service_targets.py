@@ -12,7 +12,7 @@ import respx
 
 from homeassistant_mcp.client import HomeAssistantClient
 from homeassistant_mcp.config import Settings
-from homeassistant_mcp.tools.automations import ha_set_automation
+from homeassistant_mcp.tools.automations import ha_set_automation, ha_trigger_automation
 from homeassistant_mcp.tools.services import ha_call_service, ha_toggle
 
 BASE = "http://ha.test:8123/api"
@@ -61,7 +61,10 @@ async def test_label_target_resolved_and_listed(
 
 
 @respx.mock
-async def test_dry_run_makes_no_service_request(ctx: Any) -> None:
+async def test_dry_run_makes_no_service_request(
+    ctx: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
     respx.post(f"{BASE}/template").mock(return_value=httpx.Response(200, text='["light.a"]'))
     svc = respx.post(f"{BASE}/services/light/turn_off").mock(
         return_value=httpx.Response(200, json=[])
@@ -73,6 +76,10 @@ async def test_dry_run_makes_no_service_request(ctx: Any) -> None:
     assert "NOT called" in out
     assert "`light.z`" in out
     assert "`light.a`" in out
+    recs = _audit_records(caplog)
+    assert len(recs) == 1
+    assert "dry_run=True" in recs[0].getMessage()
+    assert "resolved=2" in recs[0].getMessage()
 
 
 @respx.mock
@@ -91,7 +98,7 @@ async def test_dry_run_fails_closed_real_call_degrades(ctx: Any) -> None:
 
 @respx.mock
 @pytest.mark.parametrize("key", ["label_id", "area_id", "floor_id", "device_id"])
-async def test_hostile_id_refused(ctx: Any, key: str) -> None:
+async def test_hostile_id_refused(ctx: Any, key: str, caplog: pytest.LogCaptureFixture) -> None:
     tmpl = respx.post(f"{BASE}/template").mock(return_value=httpx.Response(200, text="[]"))
     svc = respx.post(f"{BASE}/services/light/turn_off").mock(
         return_value=httpx.Response(200, json=[])
@@ -100,6 +107,10 @@ async def test_hostile_id_refused(ctx: Any, key: str) -> None:
     assert out.startswith("Error:")
     assert not tmpl.called
     assert not svc.called
+    recs = _audit_records(caplog)
+    assert len(recs) == 1
+    assert recs[0].levelno == logging.WARNING
+    assert "REFUSED" in recs[0].getMessage()
 
 
 @respx.mock
@@ -160,3 +171,33 @@ async def test_toggle_and_set_automation_audited_and_failure_warns(
     recs = _audit_records(caplog)
     assert len(recs) == 1
     assert recs[0].levelno == logging.WARNING
+
+
+@respx.mock
+async def test_trigger_automation_audited_and_failure_warns(
+    ctx: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
+    respx.post(f"{BASE}/services/automation/trigger").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.get(f"{BASE}/states/automation.x").mock(
+        return_value=httpx.Response(200, json={"entity_id": "automation.x", "state": "on"})
+    )
+    await ha_trigger_automation(ctx, "automation.x")
+    recs = _audit_records(caplog)
+    assert len(recs) == 1
+    assert "ha_trigger_automation automation.trigger" in recs[0].getMessage()
+    assert recs[0].levelno == logging.INFO
+
+    caplog.clear()
+    respx.post(f"{BASE}/services/automation/trigger").mock(
+        return_value=httpx.Response(400, text="bad value: secret-token")
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await ha_trigger_automation(ctx, "automation.x")
+    recs = _audit_records(caplog)
+    assert len(recs) == 1
+    assert recs[0].levelno == logging.WARNING
+    assert "status=400" in recs[0].getMessage()
+    assert "secret-token" not in recs[0].getMessage()
