@@ -115,20 +115,58 @@ def target_keys(data: dict[str, Any]) -> list[str]:
     return [k for k in ("entity_id", *GROUP_KEYS) if k in data]
 
 
+def _label_expansion(tid: str) -> str:
+    """Template statements adding every entity a ``label_id`` of ``tid`` reaches.
+
+    HA expands a label target three ways (``service.async_extract_referenced_entity_ids``):
+    entities carrying the label, the entities of devices carrying it, and the entities of
+    areas carrying it. ``label_entities()`` alone returns only the first, so the devices and
+    areas are walked here too. ``area_entities()`` already includes the entities of devices
+    in the area, as HA's area expansion does.
+    """
+    return (
+        f"{{% set ns.e = ns.e + label_entities('{tid}') %}}"
+        f"{{% for d in label_devices('{tid}') %}}"
+        "{% set ns.e = ns.e + device_entities(d) %}{% endfor %}"
+        f"{{% for a in label_areas('{tid}') %}}"
+        "{% set ns.e = ns.e + area_entities(a) %}{% endfor %}"
+    )
+
+
+def build_template(groups: dict[str, list[str]]) -> str:
+    """One template rendering every group target's entities as a JSON list.
+
+    Ids must already be validated by :func:`group_targets`: they are interpolated as-is.
+    Uses only the template globals (no helper-as-filter), so it renders on any HA that
+    has the label helpers.
+    """
+    body = ["{% set ns = namespace(e=[]) %}"]
+    for key, ids in groups.items():
+        helper = GROUP_KEYS[key][0]
+        for tid in ids:
+            if key == "label_id":
+                body.append(_label_expansion(tid))
+            else:
+                body.append(f"{{% set ns.e = ns.e + {helper}('{tid}') %}}")
+    body.append("{{ ns.e | to_json }}")
+    return "".join(body)
+
+
 async def resolve_targets(ha: HomeAssistantClient, data: dict[str, Any]) -> list[str]:
     """Concrete entity ids a call with ``data`` would target.
 
-    Unions explicit ``entity_id`` values with the entities of each group target. The result
-    is a superset of what a service acts on (HA also filters by domain and features).
+    Unions explicit ``entity_id`` values with the entities of each group target, expanded
+    the way HA expands them at call time. The result is a superset of what a service acts
+    on (HA also filters by domain, features, entity category and hidden state).
     """
     groups = group_targets(data)  # validates before rendering
     resolved, _ = entity_targets(data.get("entity_id"))
     if groups:
-        parts = [f"{GROUP_KEYS[key][0]}('{tid}')" for key, ids in groups.items() for tid in ids]
-        template = "{{ (" + " + ".join(parts) + ") | to_json }}"
         try:
-            raw = await ha.render_template(template)
+            raw = await ha.render_template(build_template(groups))
             found = json.loads(raw)
+            if not isinstance(found, list):
+                raise TypeError("template did not render a list")
             resolved += [str(e) for e in found]
         except Exception as exc:
             raise TargetError(f"could not resolve group targets: {describe_error(exc)}") from exc
