@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient
 
 from homeassistant_mcp.server import mcp
+from homeassistant_mcp.targets import audit_call, describe_error, entity_targets
 
 WRITE_ACTION = ToolAnnotations(
     read_only_hint=False,
@@ -94,10 +95,31 @@ async def ha_trigger_automation(
     """
     ha = _get_ha(ctx)
 
-    await ha.call_service(
+    ids, match_all = entity_targets(entity_id)
+    try:
+        await ha.call_service(
+            "automation",
+            "trigger",
+            {"entity_id": entity_id, "skip_condition": skip_condition},
+        )
+    except Exception as exc:
+        audit_call(
+            "ha_trigger_automation",
+            "automation",
+            "trigger",
+            ["entity_id"],
+            ids,
+            match_all=match_all,
+            error=describe_error(exc),
+        )
+        raise
+    audit_call(
+        "ha_trigger_automation",
         "automation",
         "trigger",
-        {"entity_id": entity_id, "skip_condition": skip_condition},
+        ["entity_id"],
+        ids,
+        match_all=match_all,
     )
 
     entity = await ha.get_state(entity_id)
@@ -132,7 +154,21 @@ async def ha_set_automation(
     ha = _get_ha(ctx)
 
     service = "turn_on" if action == "enable" else "turn_off"
-    await ha.call_service("automation", service, {"entity_id": entity_id})
+    ids, match_all = entity_targets(entity_id)
+    try:
+        await ha.call_service("automation", service, {"entity_id": entity_id})
+    except Exception as exc:
+        audit_call(
+            "ha_set_automation",
+            "automation",
+            service,
+            ["entity_id"],
+            ids,
+            match_all=match_all,
+            error=describe_error(exc),
+        )
+        raise
+    audit_call("ha_set_automation", "automation", service, ["entity_id"], ids, match_all=match_all)
 
     entity = await ha.get_state(entity_id)
     attrs = entity.get("attributes", {})

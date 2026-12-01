@@ -12,6 +12,15 @@ if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient
 
 from homeassistant_mcp.server import mcp
+from homeassistant_mcp.targets import (
+    TargetError,
+    audit_call,
+    describe_error,
+    entity_targets,
+    group_targets,
+    resolve_targets,
+    target_keys,
+)
 
 WRITE_ACTION = ToolAnnotations(
     read_only_hint=False,
@@ -47,6 +56,13 @@ def _format_service_result(
     return "\n".join(lines)
 
 
+def _format_targets(ids: list[str]) -> str:
+    """List resolved target entity ids."""
+    if not ids:
+        return "Targets resolved (0): none"
+    return f"Targets resolved ({len(ids)}): " + ", ".join(f"`{i}`" for i in ids)
+
+
 @mcp.tool(annotations=WRITE_ACTION)
 async def ha_call_service(
     ctx: Context[Any, Any],
@@ -54,6 +70,7 @@ async def ha_call_service(
     service: str,
     entity_id: str | None = None,
     data: dict[str, Any] | str | None = None,
+    dry_run: bool = False,
 ) -> str:
     """Call any Home Assistant service. This is the generic escape hatch for any action
     not covered by convenience tools.
@@ -65,6 +82,11 @@ async def ha_call_service(
     - Set volume: domain="media_player", service="volume_set",
       entity_id="media_player.living_room", data='{"volume_level": 0.5}'
     - Lock a door: domain="lock", service="lock", entity_id="lock.front_door"
+
+    Group targets (`label_id`, `area_id`, `floor_id`, `device_id` in data) act on every
+    entity HA resolves from them. They are resolved first and the entity ids are listed
+    as "targets resolved" (a superset: HA also filters by domain and supported features).
+    Set dry_run=True to resolve targets only, without calling the service.
     """
     ha = _get_ha(ctx)
 
@@ -76,8 +98,72 @@ async def ha_call_service(
     if entity_id:
         service_data["entity_id"] = entity_id
 
-    result = await ha.call_service(domain, service, service_data)
-    return _format_service_result(domain, service, entity_id, result)
+    keys = target_keys(service_data)
+    tool = "ha_call_service"
+    explicit, match_all = entity_targets(service_data.get("entity_id"))
+    try:
+        has_groups = bool(group_targets(service_data))  # refuses hostile ids
+    except TargetError as exc:
+        audit_call(
+            tool,
+            domain,
+            service,
+            keys,
+            None,
+            dry_run=dry_run,
+            match_all=match_all,
+            error=f"REFUSED {exc}",
+        )
+        return f"Error: {exc}"
+
+    resolved: list[str] | None
+    note = ""
+    if has_groups:
+        try:
+            resolved = await resolve_targets(ha, service_data)
+        except TargetError as exc:
+            if dry_run:
+                audit_call(
+                    tool,
+                    domain,
+                    service,
+                    keys,
+                    None,
+                    dry_run=True,
+                    match_all=match_all,
+                    error=describe_error(exc),
+                )
+                return f"Error: {exc}"
+            resolved = None
+            note = f"Note: target preview failed ({exc}); calling the service anyway."
+    else:
+        resolved = explicit
+
+    all_note = ""
+    if match_all:
+        all_note = f"Note: `all` targets every entity of the `{domain}` domain (not previewed)."
+
+    if dry_run:
+        audit_call(tool, domain, service, keys, resolved, dry_run=True, match_all=match_all)
+        lines = [f"Dry run: `{domain}.{service}` was NOT called."]
+        lines += [all_note] if all_note else []
+        lines.append(_format_targets(resolved or []))
+        return "\n".join(lines)
+
+    try:
+        result = await ha.call_service(domain, service, service_data)
+    except Exception as exc:
+        audit_call(
+            tool, domain, service, keys, resolved, match_all=match_all, error=describe_error(exc)
+        )
+        raise
+    audit_call(tool, domain, service, keys, resolved, match_all=match_all)
+
+    out = _format_service_result(domain, service, entity_id, result)
+    prefix = [n for n in (note, all_note) if n]
+    if has_groups and resolved is not None:
+        prefix.append(_format_targets(resolved))
+    return "\n".join([*prefix, out]) if prefix else out
 
 
 @mcp.tool(annotations=WRITE_ACTION)
@@ -101,7 +187,16 @@ async def ha_toggle(
     service_map = {"on": "turn_on", "off": "turn_off", "toggle": "toggle"}
     service = service_map[action]
 
-    result = await ha.call_service(domain, service, {"entity_id": entity_id})
+    ids, match_all = entity_targets(entity_id)
+    keys = ["entity_id"]
+    try:
+        result = await ha.call_service(domain, service, {"entity_id": entity_id})
+    except Exception as exc:
+        audit_call(
+            "ha_toggle", domain, service, keys, ids, match_all=match_all, error=describe_error(exc)
+        )
+        raise
+    audit_call("ha_toggle", domain, service, keys, ids, match_all=match_all)
     return _format_service_result(domain, service, entity_id, result)
 
 
