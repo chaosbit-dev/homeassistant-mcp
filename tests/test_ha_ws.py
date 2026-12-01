@@ -293,6 +293,48 @@ class TestRegistryHelpers:
         assert conn2.sent[1]["type"] == "config/area_registry/create"
         assert area["area_id"] == "kids"
 
+    async def test_area_rename_sends_only_name(self) -> None:
+        """A rename must not carry labels/floor_id — HA would read absence as "leave alone"."""
+        conn = self._authed({"area_id": "kids", "name": "Kids Room"})
+        await self._client(conn).update_area("kids", "Kids Room")
+        cmd = conn.sent[1]
+        assert cmd["type"] == "config/area_registry/update"
+        assert {k for k in cmd if k not in ("id", "type")} == {"area_id", "name"}
+
+    async def test_area_update_sends_only_passed_keys(self) -> None:
+        conn = self._authed({"area_id": "kids"})
+        await self._client(conn).update_area("kids", labels=["a"], icon="mdi:bed", aliases=["x"])
+        cmd = conn.sent[1]
+        assert cmd["labels"] == ["a"]
+        assert cmd["icon"] == "mdi:bed"
+        assert cmd["aliases"] == ["x"]
+        assert "name" not in cmd
+        assert "floor_id" not in cmd
+
+    async def test_area_empty_floor_and_icon_send_null(self) -> None:
+        conn = self._authed({"area_id": "kids"})
+        await self._client(conn).update_area("kids", floor_id="", icon="")
+        cmd = conn.sent[1]
+        assert cmd["floor_id"] is None
+        assert cmd["icon"] is None
+        assert "labels" not in cmd
+
+    async def test_floor_registry_list_and_create(self) -> None:
+        conn = self._authed([{"floor_id": "ground", "name": "Ground", "level": 0}])
+        floors = await self._client(conn).list_floor_registry()
+        assert conn.sent[1]["type"] == "config/floor_registry/list"
+        assert floors[0]["floor_id"] == "ground"
+
+        conn2 = self._authed({"floor_id": "upstairs", "name": "Upstairs", "level": 1})
+        floor = await self._client(conn2).create_floor("Upstairs", level=1)
+        cmd = conn2.sent[1]
+        assert cmd["type"] == "config/floor_registry/create"
+        assert cmd["name"] == "Upstairs"
+        assert cmd["level"] == 1
+        assert "icon" not in cmd
+        assert "aliases" not in cmd
+        assert floor["floor_id"] == "upstairs"
+
     async def test_device_update_command_and_fields(self) -> None:
         conn = self._authed({"id": "d1", "name_by_user": "AVR"})
         await self._client(conn).update_device_registry("d1", name_by_user="AVR")

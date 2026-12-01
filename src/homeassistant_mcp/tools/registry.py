@@ -396,6 +396,10 @@ def _format_label_ids(labels: Any) -> str:
     return ", ".join(f"`{label}`" for label in labels)
 
 
+def _format_floor_id(floor_id: Any) -> str:
+    return f"`{floor_id}`" if floor_id else "—"
+
+
 def _merge_labels(current: list[str], add: list[str], remove: list[str]) -> list[str]:
     """current + add - remove, deduped, order kept."""
     drop = set(remove)
@@ -415,16 +419,17 @@ async def ha_get_registry(
     limit: int = 50,
     label: str | None = None,
 ) -> str:
-    """Read the entity, device, or area registry — the fields REST cannot see.
+    """Read the entity, device, area, label, or floor registry — fields REST cannot see.
 
     READ-only and ungated. Returns `area_id`, `disabled_by`, `unique_id`, and
     `config_entry_id`, none of which are available over REST.
 
-    `kind` is `entity` (default), `device`, `area`, or `label`. Entity and device
-    rows include their `labels`; `kind="label"` lists the labels themselves with the
-    **`label_id` values** the label tools take. Use `kind="area"` to get
-    **`area_id` values**, which `ha_list_areas` does not show but
-    `ha_assign_entity_area` / `ha_assign_device_area` require.
+    `kind` is `entity` (default), `device`, `area`, `label`, or `floor`. Entity,
+    device and area rows include their `labels`; `kind="label"` lists the labels
+    themselves with the **`label_id` values** the label tools take. Use `kind="area"`
+    to get **`area_id` values** (plus each area's floor), which `ha_list_areas` does not
+    show but `ha_assign_entity_area` / `ha_assign_device_area` require. `kind="floor"`
+    lists floors with the **`floor_id` values** `ha_assign_area_floor` takes.
 
     Pass `entity_id` for full detail on one entity. Otherwise `search` filters by
     substring against the id and name, capped at `limit` (the registry is large).
@@ -438,8 +443,8 @@ async def ha_get_registry(
     """
     ws = _get_ws(ctx)
     kind = kind.strip().lower()
-    if kind not in ("entity", "device", "area", "label"):
-        return f"Error: `kind` must be one of entity, device, area, label (got {kind!r})."
+    if kind not in ("entity", "device", "area", "label", "floor"):
+        return f"Error: `kind` must be one of entity, device, area, label, floor (got {kind!r})."
     if label is not None:
         if kind not in ("entity", "device"):
             return "Error: `label` filters entity and device rows only."
@@ -474,6 +479,8 @@ async def ha_get_registry(
             rows = await ws.list_device_registry()
         elif kind == "label":
             rows = await ws.list_label_registry()
+        elif kind == "floor":
+            rows = await ws.list_floor_registry()
         else:
             rows = await ws.list_area_registry()
     except HomeAssistantWSError as exc:
@@ -496,6 +503,7 @@ async def ha_get_registry(
             or needle in str(r.get("name") or "").lower()
             or needle in str(r.get("name_by_user") or "").lower()
             or needle in str(r.get("label_id") or "").lower()
+            or needle in str(r.get("floor_id") or "").lower()
         ]
 
     if not rows:
@@ -515,10 +523,21 @@ async def ha_get_registry(
                 f"| {r.get('name', '—')} | `{r.get('label_id', '—')}` | {r.get('color') or '—'} "
                 f"| {r.get('icon') or '—'} | {r.get('description') or '—'} |"
             )
+    elif kind == "floor":
+        lines = ["| Floor | Floor ID | Level |", "| --- | --- | --- |"]
+        for r in sorted(rows, key=lambda f: (f.get("level") is None, f.get("level") or 0)):
+            level = r.get("level")
+            lines.append(
+                f"| {r.get('name', '—')} | `{r.get('floor_id', '—')}` "
+                f"| {'—' if level is None else level} |"
+            )
     elif kind == "area":
-        lines = ["| Area | Area ID |", "| --- | --- |"]
+        lines = ["| Area | Area ID | Floor | Labels |", "| --- | --- | --- | --- |"]
         for r in sorted(rows, key=lambda a: str(a.get("name", ""))):
-            lines.append(f"| {r.get('name', '—')} | `{r.get('area_id', '—')}` |")
+            lines.append(
+                f"| {r.get('name', '—')} | `{r.get('area_id', '—')}` "
+                f"| {_format_floor_id(r.get('floor_id'))} | {_format_label_ids(r.get('labels'))} |"
+            )
     elif kind == "device":
         lines = [
             "| Device | Device ID | Area ID | Disabled | Labels |",
@@ -856,6 +875,162 @@ async def ha_rename_area(ctx: Context[Any, Any], area_id: str, name: str) -> str
         return f"Error renaming area: {exc}"
 
     return f"Renamed area `{area_id}` to **{area.get('name', name)}**."
+
+
+@mcp.tool(annotations=WRITE_ACTION)
+async def ha_create_floor(ctx: Context[Any, Any], name: str, level: int | None = None) -> str:
+    """Create a new floor in Home Assistant.
+
+    GATED write op (requires `HA_REGISTRY_WRITE_ENABLED`, audit-logged).
+
+    Returns the new `floor_id`, which `ha_assign_area_floor` takes. `level` orders
+    floors (0 = ground floor, -1 = basement); omit it to leave it unset.
+
+    Example: name="Upstairs", level=1
+    """
+    gate = _write_gate(ctx, "create_floor")
+    if gate is not None:
+        return gate
+
+    name = name.strip()
+    if not name:
+        return "Error: `name` must not be empty."
+
+    ws = _get_ws(ctx)
+    _audit.info("registry.create_floor name=%r level=%r", name, level)
+    try:
+        floor = await ws.create_floor(name, level=level)
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.create_floor FAILED name=%r error=%s", name, exc)
+        return f"Error creating floor: {exc}"
+
+    return f"Created floor **{floor.get('name', name)}** (`{floor.get('floor_id', '—')}`)"
+
+
+@mcp.tool(annotations=WRITE_ACTION)
+async def ha_assign_area_floor(ctx: Context[Any, Any], area_id: str, floor_id: str) -> str:
+    """Assign an area to a floor.
+
+    GATED write op (requires `HA_REGISTRY_WRITE_ENABLED`, audit-logged).
+
+    `area_id` comes from `ha_get_registry(kind="area")`, `floor_id` from
+    `ha_get_registry(kind="floor")` (create one with `ha_create_floor`). Refuses an
+    unknown area or floor. Pass `floor_id=""` to remove the area from its floor.
+    """
+    gate = _write_gate(ctx, "assign_area_floor")
+    if gate is not None:
+        return gate
+
+    area_id = area_id.strip()
+    new_floor = _normalize_area_id(floor_id)
+    ws = _get_ws(ctx)
+    try:
+        areas = await ws.list_area_registry()
+        floors = await ws.list_floor_registry() if new_floor is not None else []
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.assign_area_floor FAILED area_id=%r reading: %s", area_id, exc)
+        return f"Error reading registries: {exc}"
+
+    if not any(a.get("area_id") == area_id for a in areas):
+        _audit.warning("registry.assign_area_floor REFUSED area_id=%r — unknown area", area_id)
+        return (
+            f'Refused: unknown area `{area_id}`. Use `ha_get_registry(kind="area")` for area ids.'
+        )
+    if new_floor is not None and not any(f.get("floor_id") == new_floor for f in floors):
+        _audit.warning(
+            "registry.assign_area_floor REFUSED area_id=%r — unknown floor %r", area_id, new_floor
+        )
+        return (
+            f"Refused: unknown floor `{new_floor}`. "
+            'Use `ha_get_registry(kind="floor")` for floor ids, or `ha_create_floor`.'
+        )
+
+    _audit.info("registry.assign_area_floor area_id=%r floor_id=%r", area_id, new_floor)
+    try:
+        await ws.update_area(area_id, floor_id=new_floor or "")
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.assign_area_floor FAILED area_id=%r error=%s", area_id, exc)
+        return f"Error assigning area to floor: {exc}"
+
+    if new_floor is None:
+        return f"Removed area `{area_id}` from its floor."
+    return f"Assigned area `{area_id}` to floor `{new_floor}`."
+
+
+@mcp.tool(annotations=WRITE_ACTION)
+async def ha_update_area_labels(
+    ctx: Context[Any, Any],
+    area_id: str,
+    add: list[str] | None = None,
+    remove: list[str] | None = None,
+) -> str:
+    """Add and/or remove labels on one area.
+
+    GATED write op (requires `HA_REGISTRY_WRITE_ENABLED`, audit-logged).
+
+    HA replaces the whole `labels` list on update, so this tool reads the area's current
+    labels, computes current + add - remove (deduped, order kept) and sends the full
+    merged list. Takes `label_id`s (see `ha_get_registry(kind="label")`), not names.
+    Refuses an unknown area or label id; skips the write when nothing would change.
+    Single area only — no batch.
+    """
+    gate = _write_gate(ctx, "update_area_labels")
+    if gate is not None:
+        return gate
+
+    area_id = area_id.strip()
+    add = [a.strip() for a in add or [] if a.strip()]
+    remove = [r.strip() for r in remove or [] if r.strip()]
+    if not add and not remove:
+        return "Error: provide at least one label id in `add` or `remove`."
+
+    ws = _get_ws(ctx)
+    try:
+        known = {
+            str(lb["label_id"]) for lb in await ws.list_label_registry() if lb.get("label_id")
+        }
+        unknown = [a for a in add if a not in known]
+        if unknown:
+            _audit.warning(
+                "registry.update_area_labels REFUSED area_id=%r — unknown label id(s) %r",
+                area_id,
+                unknown,
+            )
+            return (
+                f"Refused: unknown label id(s) {', '.join(f'`{u}`' for u in unknown)}. "
+                'Use `ha_get_registry(kind="label")` for ids, or `ha_create_label`.'
+            )
+        entry = next((a for a in await ws.list_area_registry() if a.get("area_id") == area_id), {})
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.update_area_labels FAILED area_id=%r reading: %s", area_id, exc)
+        return f"Error reading area labels: {exc}"
+
+    if not entry or not isinstance(entry.get("labels"), list):
+        _audit.warning(
+            "registry.update_area_labels REFUSED area_id=%r — not found / no labels", area_id
+        )
+        return f"Refused: could not read the current labels of area `{area_id}` (not found?)."
+
+    current = [str(label) for label in entry["labels"]]
+    merged = _merge_labels(current, add, remove)
+    if merged == current:
+        return f"No change: area `{area_id}` already has labels {_format_label_ids(current)}."
+
+    _audit.info(
+        "registry.update_area_labels area_id=%r add=%r remove=%r before=%r after=%r",
+        area_id,
+        add,
+        remove,
+        current,
+        merged,
+    )
+    try:
+        await ws.update_area(area_id, labels=merged)
+    except HomeAssistantWSError as exc:
+        _audit.warning("registry.update_area_labels FAILED area_id=%r error=%s", area_id, exc)
+        return f"Error updating area labels: {exc}"
+
+    return f"Updated labels on area `{area_id}`: {_format_label_ids(merged)}."
 
 
 @mcp.tool(annotations=WRITE_ACTION)

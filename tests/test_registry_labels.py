@@ -55,7 +55,7 @@ class LabelWS(FakeWS):
         if self._areas_raise:
             raise self._areas_raise
         return [
-            {"area_id": "kitchen", "name": "Kitchen", "labels": ["a"]},
+            {"area_id": "kitchen", "name": "Kitchen", "labels": ["a"], "floor_id": "ground"},
             {"area_id": "hall", "name": "Hall", "labels": []},
         ]
 
@@ -74,6 +74,13 @@ class LabelWS(FakeWS):
         if self._write_raises:
             raise self._write_raises
         return await super().update_entity_registry(entity_id, **changes)
+
+    async def update_area(
+        self, area_id: str, name: str | None = None, **fields: Any
+    ) -> dict[str, Any]:
+        if self._write_raises:
+            raise self._write_raises
+        return await super().update_area(area_id, name, **fields)
 
     async def update_device_registry(self, device_id: str, **changes: Any) -> dict[str, Any]:
         if self._write_raises:

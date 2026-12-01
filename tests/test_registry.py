@@ -135,9 +135,25 @@ class FakeWS:
         self._record("create_area", name=name)
         return {"area_id": "kids_room", "name": name}
 
-    async def update_area(self, area_id: str, name: str) -> dict[str, Any]:
-        self._record("update_area", area_id=area_id, name=name)
-        return {"area_id": area_id, "name": name}
+    async def update_area(
+        self, area_id: str, name: str | None = None, **fields: Any
+    ) -> dict[str, Any]:
+        if name is not None:
+            fields["name"] = name
+        self._record("update_area", area_id=area_id, **fields)
+        return {"area_id": area_id, "name": fields.get("name", "Living Room")}
+
+    async def list_floor_registry(self) -> list[dict[str, Any]]:
+        self._record("list_floor_registry")
+        return [
+            {"floor_id": "upstairs", "name": "Upstairs", "level": 1},
+            {"floor_id": "ground", "name": "Ground", "level": 0},
+            {"floor_id": "attic", "name": "Attic", "level": None},
+        ]
+
+    async def create_floor(self, name: str, **fields: Any) -> dict[str, Any]:
+        self._record("create_floor", name=name, **fields)
+        return {"floor_id": "upstairs", "name": name}
 
     async def search_related(self, item_type: str, item_id: str) -> dict[str, list[str]]:
         self.calls.append(("search_related", {"item_type": item_type, "item_id": item_id}))
