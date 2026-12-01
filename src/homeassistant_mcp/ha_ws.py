@@ -306,10 +306,55 @@ class HomeAssistantWebSocketClient:
         """``config/area_registry/create`` — add a new area."""
         return self._unwrap(await self.command("config/area_registry/create", name=name), "area")
 
-    async def update_area(self, area_id: str, name: str) -> dict[str, Any]:
-        """``config/area_registry/update`` — rename an existing area."""
-        result = await self.command("config/area_registry/update", area_id=area_id, name=name)
+    async def update_area(
+        self,
+        area_id: str,
+        name: str | None = None,
+        floor_id: str | None = None,
+        labels: list[str] | None = None,
+        icon: str | None = None,
+        aliases: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """``config/area_registry/update`` — only passed keys are sent.
+
+        ``None`` means "leave alone" (key omitted), so a rename never touches the floor
+        or labels. ``floor_id=""`` and ``icon=""`` are sent as an explicit null (clear).
+        ``labels`` is a FULL-REPLACEMENT list: callers must pass the merged list.
+        """
+        fields: dict[str, Any] = {}
+        if name is not None:
+            fields["name"] = name
+        if floor_id is not None:
+            fields["floor_id"] = floor_id or None
+        if labels is not None:
+            fields["labels"] = labels
+        if icon is not None:
+            fields["icon"] = icon or None
+        if aliases is not None:
+            fields["aliases"] = aliases
+        result = await self.command("config/area_registry/update", area_id=area_id, **fields)
         return self._unwrap(result, "area")
+
+    async def list_floor_registry(self) -> list[dict[str, Any]]:
+        """``config/floor_registry/list`` → floors with their ``floor_id``."""
+        return self._as_list(await self.command("config/floor_registry/list"))
+
+    async def create_floor(
+        self,
+        name: str,
+        level: int | None = None,
+        icon: str | None = None,
+        aliases: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """``config/floor_registry/create`` — add a floor; only passed keys are sent."""
+        fields: dict[str, Any] = {"name": name}
+        if level is not None:
+            fields["level"] = level
+        if icon is not None:
+            fields["icon"] = icon
+        if aliases is not None:
+            fields["aliases"] = aliases
+        return self._unwrap(await self.command("config/floor_registry/create", **fields), "floor")
 
     async def list_label_registry(self) -> list[dict[str, Any]]:
         """``config/label_registry/list`` → labels with their ``label_id``."""
