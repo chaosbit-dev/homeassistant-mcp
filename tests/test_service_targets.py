@@ -216,3 +216,99 @@ async def test_newline_in_caller_input_cannot_forge_audit_line(
     recs = _audit_records(caplog)
     assert len(recs) == 1
     assert "\n" not in recs[0].getMessage()
+
+
+@respx.mock
+@pytest.mark.parametrize("value", ["all", "ALL", "All", " aLL "])
+async def test_entity_id_all_any_case_noted_and_audited_as_all(
+    ctx: Any, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    # HA: cv.comp_entity_ids = Any(entity_ids, All(Lower, Any("all", "none")))
+    caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
+    svc = respx.post(f"{BASE}/services/light/turn_off").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    out = await ha_call_service(ctx, "light", "turn_off", entity_id=value, dry_run=True)
+    assert "every entity of the `light` domain" in out
+    assert "Targets resolved (0): none" in out
+    assert not svc.called
+    msg = _audit_records(caplog)[0].getMessage()
+    assert "resolved=all" in msg
+    assert "ids=" not in msg
+
+    caplog.clear()
+    out = await ha_call_service(ctx, "light", "turn_off", entity_id=value)
+    assert svc.called
+    assert "every entity of the `light` domain" in out
+    recs = _audit_records(caplog)
+    assert len(recs) == 1
+    assert "resolved=all" in recs[0].getMessage()
+
+
+@respx.mock
+async def test_all_with_group_target_audits_all_and_group_ids(
+    ctx: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
+    respx.post(f"{BASE}/template").mock(return_value=httpx.Response(200, text='["light.a"]'))
+    await ha_call_service(
+        ctx, "light", "turn_off", data={"entity_id": "ALL", "area_id": "kitchen"}, dry_run=True
+    )
+    msg = _audit_records(caplog)[0].getMessage()
+    assert "resolved=all ids=['light.a']" in msg
+
+
+@respx.mock
+async def test_toggle_and_automation_all_audited_as_all(
+    ctx: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
+    respx.post(f"{BASE}/services/homeassistant/toggle").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.post(f"{BASE}/services/automation/turn_off").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.get(f"{BASE}/states/All").mock(
+        return_value=httpx.Response(200, json={"entity_id": "All", "state": "off"})
+    )
+    await ha_toggle(ctx, "ALL")
+    await ha_set_automation(ctx, "All", "disable")
+    recs = _audit_records(caplog)
+    assert len(recs) == 2
+    assert all("resolved=all" in r.getMessage() for r in recs)
+
+
+@respx.mock
+@pytest.mark.parametrize("key", ["label_id", "area_id", "floor_id", "device_id"])
+async def test_group_id_string_not_comma_split(
+    ctx: Any, caplog: pytest.LogCaptureFixture, key: str
+) -> None:
+    # HA validates group ids with All(ensure_list, [str]): a string is one id, never split.
+    tmpl = respx.post(f"{BASE}/template").mock(return_value=httpx.Response(200, text="[]"))
+    out = await ha_call_service(ctx, "light", "turn_off", data={key: "aa,bb"}, dry_run=True)
+    assert out.startswith("Error:")
+    assert "'aa,bb'" in out
+    assert not tmpl.called
+    recs = _audit_records(caplog)
+    assert len(recs) == 1
+    assert "REFUSED" in recs[0].getMessage()
+
+
+@respx.mock
+async def test_group_id_list_resolves_each_entity_id_string_still_split(ctx: Any) -> None:
+    tmpl = respx.post(f"{BASE}/template").mock(
+        return_value=httpx.Response(200, text='["light.k", "light.b"]')
+    )
+    out = await ha_call_service(
+        ctx,
+        "light",
+        "turn_off",
+        entity_id="light.x,light.y",
+        data={"area_id": ["kitchen", "bath"]},
+        dry_run=True,
+    )
+    template = json.loads(tmpl.calls[0].request.content)["template"]
+    assert "area_entities('kitchen')" in template
+    assert "area_entities('bath')" in template
+    assert "Targets resolved (4)" in out

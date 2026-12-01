@@ -47,7 +47,11 @@ def describe_error(exc: BaseException) -> str:
 
 
 def split_ids(value: Any) -> list[str]:
-    """Normalise a string, comma-separated string or list into a list of ids."""
+    """Normalise an ``entity_id`` value (string, comma-separated string or list) to a list.
+
+    Only ``entity_id`` is comma-split: HA's ``cv.entity_ids`` splits a string on commas.
+    Group ids go through :func:`group_ids` instead.
+    """
     items: Iterable[Any]
     if value is None:
         return []
@@ -60,6 +64,33 @@ def split_ids(value: Any) -> list[str]:
     return [s for s in (str(i).strip() for i in items) if s]
 
 
+def group_ids(value: Any) -> list[str]:
+    """Normalise a ``label_id``/``area_id``/``floor_id``/``device_id`` value to a list.
+
+    HA validates these with ``All(ensure_list, [str])``: a string becomes a one-item list
+    and is never split or stripped, so ``"kitchen,bath"`` is one (nonexistent) area id.
+    """
+    if value is None:
+        return []
+    items = value if isinstance(value, list | tuple) else [value]
+    return [s for s in (str(i) for i in items) if s]
+
+
+def is_match_all(value: str) -> bool:
+    """True for HA's ``ENTITY_MATCH_ALL`` (``"all"``), which HA compares case-insensitively.
+
+    ``cv.comp_entity_ids`` is ``Any(entity_ids, All(Lower, Any("all", "none")))``, so
+    ``ALL`` and ``All`` target every entity of the domain exactly as ``all`` does.
+    """
+    return value.strip().lower() == "all"
+
+
+def entity_targets(value: Any) -> tuple[list[str], bool]:
+    """Explicit entity ids in an ``entity_id`` value, and whether it targets ``all``."""
+    ids = split_ids(value)
+    return [e for e in ids if not is_match_all(e)], any(is_match_all(e) for e in ids)
+
+
 def group_targets(data: dict[str, Any]) -> dict[str, list[str]]:
     """Group-target keys present in ``data`` mapped to their validated ids.
 
@@ -70,7 +101,7 @@ def group_targets(data: dict[str, Any]) -> dict[str, list[str]]:
     for key, (_, pattern) in GROUP_KEYS.items():
         if key not in data:
             continue
-        ids = split_ids(data[key])
+        ids = group_ids(data[key])
         for tid in ids:
             if not pattern.fullmatch(tid):
                 raise TargetError(f"invalid {key} {tid!r}: must match {pattern.pattern}")
@@ -91,7 +122,7 @@ async def resolve_targets(ha: HomeAssistantClient, data: dict[str, Any]) -> list
     is a superset of what a service acts on (HA also filters by domain and features).
     """
     groups = group_targets(data)  # validates before rendering
-    resolved = [e for e in split_ids(data.get("entity_id")) if e != "all"]
+    resolved, _ = entity_targets(data.get("entity_id"))
     if groups:
         parts = [f"{GROUP_KEYS[key][0]}('{tid}')" for key, ids in groups.items() for tid in ids]
         template = "{{ (" + " + ".join(parts) + ") | to_json }}"
@@ -112,18 +143,26 @@ def audit_call(
     ids: list[str] | None,
     *,
     dry_run: bool = False,
+    match_all: bool = False,
     error: str | None = None,
 ) -> None:
     """Write one audit line. Logs domain, service, target keys and ids; never ``data`` values.
 
     ``ids`` is None when resolution was not possible (logged as ``resolved=unknown``).
+    ``match_all`` marks an ``entity_id`` of ``all``, logged as ``resolved=all`` (plus any
+    explicit or group ids alongside it) rather than as a count it cannot know.
     """
-    if ids is None:
-        resolved = "resolved=unknown"
-    else:
+    listed = ""
+    if ids is not None:
         shown = ", ".join(repr(i) for i in ids[:AUDIT_ID_LIMIT])
         more = f" (+{len(ids) - AUDIT_ID_LIMIT} more)" if len(ids) > AUDIT_ID_LIMIT else ""
-        resolved = f"resolved={len(ids)} ids=[{shown}]{more}"
+        listed = f" ids=[{shown}]{more}"
+    if match_all:
+        resolved = "resolved=all" + (listed if ids else "")
+    elif ids is None:
+        resolved = "resolved=unknown"
+    else:
+        resolved = f"resolved={len(ids)}{listed}"
     line = "%s %r target_keys=%s %s dry_run=%s"
     args = (tool, f"{domain}.{service}", keys, resolved, dry_run)
     if error is None:
