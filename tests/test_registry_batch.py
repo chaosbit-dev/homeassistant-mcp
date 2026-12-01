@@ -56,6 +56,9 @@ class BatchWS(FakeWS):
         return await super().update_entity_registry(entity_id, **changes)
 
     async def update_device_registry(self, device_id: str, **changes: Any) -> dict[str, Any]:
+        if device_id in self._fail:
+            self._record("update_device_registry", device_id=device_id, **changes)
+            raise HomeAssistantCommandError("boom", "it broke")
         return await super().update_device_registry(device_id, **changes)
 
     def count(self, call: str) -> int:
@@ -222,7 +225,7 @@ class TestFailureAndAudit:
         )
         records = _audit_records(caplog)
         messages = [r.getMessage() for r in records]
-        assert sum("before=" in m and "after=" in m for m in messages) == 2
+        assert sum("before=" in m and "FAILED" not in m for m in messages) == 2
         assert sum("FAILED" in m and "light.c" in m for m in messages) == 1
         assert "targets=3 applied=2 failed=1 dry_run=False" in messages[-1]
         assert [r.levelno for r in records if "FAILED" in r.getMessage()] == [logging.WARNING]
@@ -279,3 +282,56 @@ class TestReviewFixes:
         )
         assert "Refused" in result and "`ghost`" in result
         assert ws.write_calls == []
+
+
+class TestRound2:
+    async def test_every_target_gets_a_line_in_preview_and_apply(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
+        ctx = _ctx(BatchWS())
+        await ha_disable_entity(ctx, ["light.a", "light.b"])
+        msgs = [r.getMessage() for r in _audit_records(caplog)]
+        assert sum("entity='light." in m and "dry_run=True" in m for m in msgs) == 2
+        assert any("(unchanged)" in m for m in msgs)
+        caplog.clear()
+        await ha_disable_entity(ctx, ["light.a", "light.b"], dry_run=False)
+        msgs = [r.getMessage() for r in _audit_records(caplog)]
+        assert sum("entity='light." in m for m in msgs) == 2
+        assert "targets=2 applied=1 failed=0 dry_run=False" in msgs[-1]
+
+    async def test_refused_batch_logs_summary(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
+        await ha_disable_entity(_ctx(BatchWS()), ["light.a", "light.nope"])
+        msgs = [r.getMessage() for r in _audit_records(caplog)]
+        assert any("targets=2 applied=0 failed=0 dry_run=True REFUSED" in m for m in msgs)
+
+    async def test_malformed_or_duplicate_ids_refused(self) -> None:
+        ws = BatchWS()
+        for ids in (["light.a", ""], ["light.a", "light.a"], ["light.a", 3]):
+            result = await ha_disable_entity(_ctx(ws), ids)  # type: ignore[arg-type]
+            assert result.startswith("Error")
+        assert ws.calls == []
+
+    async def test_device_write_failure_recorded(self) -> None:
+        ws = BatchWS(fail=("d1",))
+        result = await ha_assign_device_area(_ctx(ws), ["d1", "d2"], "kitchen", dry_run=False)
+        assert "1 applied, 0 unchanged, 1 failed" in result
+        assert [c[1]["device_id"] for c in ws.write_calls] == ["d1", "d2"]
+
+    async def test_registry_read_failure_is_clean(self, caplog: pytest.LogCaptureFixture) -> None:
+        class DownWS(BatchWS):
+            async def list_entity_registry(self) -> list[dict[str, Any]]:
+                raise TimeoutError("down")
+
+            async def list_label_registry(self) -> list[dict[str, Any]]:
+                raise TimeoutError("down")
+
+        caplog.set_level(logging.INFO, logger="homeassistant_mcp.audit")
+        ctx = _ctx(DownWS())
+        assert "Error reading entity registry" in await ha_disable_entity(
+            ctx, ["light.a", "light.b"]
+        )
+        result = await ha_update_entity_labels(ctx, ["light.a", "light.b"], add=["x"])
+        assert "Error reading label registry" in result
+        assert sum("applied=0 failed=0" in r.getMessage() for r in _audit_records(caplog)) == 2

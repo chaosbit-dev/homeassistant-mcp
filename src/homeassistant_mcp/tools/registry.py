@@ -160,10 +160,20 @@ BATCH_LIMIT = 100
 _Plan = Callable[[str, dict[str, Any]], tuple[Any, Any, dict[str, Any]] | None]
 
 
-def _as_targets(value: str | list[str]) -> list[str]:
-    """Normalise an id or id list: strip, drop blanks, dedupe, keep order."""
-    items = [value] if isinstance(value, str) else value
-    return list(dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()))
+def _as_targets(value: list[str]) -> tuple[list[str], str | None]:
+    """Strip an id list. Returns (ids, error); malformed or repeated ids are refused.
+
+    Quietly dropping a bad item would narrow the batch (a two-item list could become one
+    target and skip the preview), so anything unusual refuses instead.
+    """
+    ids: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            return [], f"every id must be a non-empty string (got {item!r})."
+        if item.strip() in ids:
+            return [], f"duplicate id `{item.strip()}` in the list."
+        ids.append(item.strip())
+    return ids, None
 
 
 def _show(value: Any) -> str:
@@ -174,13 +184,41 @@ def _show(value: Any) -> str:
     return f"`{value}`" if isinstance(value, str) else str(value)
 
 
+def _audit_summary(
+    op: str, targets: int, applied: int, failed: int, dry_run: bool | None, note: str = ""
+) -> None:
+    """One summary line per batch. Own helper rather than `targets.audit_call`: that one is
+    shaped for service calls (domain.service, resolved ids) and has no applied/failed
+    counts or registry before/after values, which the registry audit format needs."""
+    line = "registry.%s targets=%d applied=%d failed=%d dry_run=%s %s"
+    log = _audit.warning if note else _audit.info
+    log(line, op, targets, applied, failed, dry_run, note)
+
+
 def _batch_size_gate(op: str, count: int) -> str | None:
     if count > BATCH_LIMIT:
         _audit.warning(
             "registry.%s REFUSED targets=%d — over the %d limit", op, count, BATCH_LIMIT
         )
+        _audit_summary(op, count, 0, 0, None, "REFUSED")
         return f"Refused: {count} targets exceeds the batch limit of {BATCH_LIMIT}. Split it up."
     return None
+
+
+def _log_target(
+    op: str, kind: str, target: str, before: Any, after: Any, changing: bool, dry_run: bool
+) -> None:
+    """One audit line per target, whether it changes or not, preview or apply."""
+    _audit.info(
+        "registry.%s %s=%r before=%r after=%r%s dry_run=%s",
+        op,
+        kind,
+        target,
+        before,
+        after,
+        "" if changing else " (unchanged)",
+        dry_run,
+    )
 
 
 async def _run_batch(
@@ -207,6 +245,7 @@ async def _run_batch(
         )
     except Exception as exc:
         _audit.warning("registry.%s FAILED reading %s registry: %s", op, kind, exc)
+        _audit_summary(op, len(targets), 0, 0, dry_run, "FAILED reading registry")
         return f"Error reading {kind} registry: {exc}"
     rows = {str(r[key]): r for r in listed if r.get(key)}
 
@@ -233,6 +272,7 @@ async def _run_batch(
         )
     if issues:
         _audit.warning("registry.%s REFUSED targets=%d — %s", op, len(targets), "; ".join(issues))
+        _audit_summary(op, len(targets), 0, 0, dry_run, "REFUSED")
         return f"Refused, nothing written: {'; '.join(issues)}."
 
     changing = [p for p in planned if p[3]]
@@ -242,12 +282,9 @@ async def _run_batch(
     ]
     unchanged = len(planned) - len(changing)
     if dry_run:
-        _audit.info(
-            "registry.%s targets=%d applied=0 failed=0 dry_run=True would_change=%d",
-            op,
-            len(planned),
-            len(changing),
-        )
+        for target, before, after, changes in planned:
+            _log_target(op, kind, target, before, after, bool(changes), True)
+        _audit_summary(op, len(planned), 0, 0, True)
         return (
             f"Preview of {op} ({len(planned)} targets, {len(changing)} would change, "
             f"{unchanged} unchanged). NOTHING was written. Re-call with `dry_run=False` "
@@ -256,25 +293,30 @@ async def _run_batch(
 
     failed: list[str] = []
     applied = 0
-    for target, before, after, changes in changing:
+    for target, before, after, changes in planned:
+        if not changes:
+            _log_target(op, kind, target, before, after, False, False)
+            continue
         try:
             if kind == "entity":
                 await ws.update_entity_registry(target, **changes)
             else:
                 await ws.update_device_registry(target, **changes)
         except Exception as exc:
-            _audit.warning("registry.%s FAILED %s=%r error=%s", op, kind, target, exc)
+            _audit.warning(
+                "registry.%s FAILED %s=%r before=%r after=%r error=%s",
+                op,
+                kind,
+                target,
+                before,
+                after,
+                exc,
+            )
             failed.append(f"- `{target}`: {exc}")
             continue
         applied += 1
-        _audit.info("registry.%s %s=%r before=%r after=%r", op, kind, target, before, after)
-    _audit.info(
-        "registry.%s targets=%d applied=%d failed=%d dry_run=False",
-        op,
-        len(planned),
-        applied,
-        len(failed),
-    )
+        _log_target(op, kind, target, before, after, True, False)
+    _audit_summary(op, len(planned), applied, len(failed), False)
     report = (
         f"Applied {op}: {len(planned)} targets — {applied} applied, {unchanged} unchanged, "
         f"{len(failed)} failed.\n\n" + "\n".join(lines)
@@ -673,7 +715,9 @@ async def ha_assign_entity_area(
     if isinstance(entity_id, str) and dry_run is True:
         entity_id = [entity_id]
     if isinstance(entity_id, list):
-        ids = _as_targets(entity_id)
+        ids, bad = _as_targets(entity_id)
+        if bad is not None:
+            return f"Error: {bad}"
         if not ids:
             return "Error: provide at least one entity id."
         if (size := _batch_size_gate("assign_entity_area", len(ids))) is not None:
@@ -733,7 +777,9 @@ async def ha_disable_entity(
     if isinstance(entity_id, str) and dry_run is True:
         entity_id = [entity_id]
     if isinstance(entity_id, list):
-        ids = _as_targets(entity_id)
+        ids, bad = _as_targets(entity_id)
+        if bad is not None:
+            return f"Error: {bad}"
         if not ids:
             return "Error: provide at least one entity id."
         if (size := _batch_size_gate("disable_entity", len(ids))) is not None:
@@ -839,7 +885,9 @@ async def ha_assign_device_area(
     if isinstance(device_id, str) and dry_run is True:
         device_id = [device_id]
     if isinstance(device_id, list):
-        ids = _as_targets(device_id)
+        ids, bad = _as_targets(device_id)
+        if bad is not None:
+            return f"Error: {bad}"
         if not ids:
             return "Error: provide at least one device id."
         if (size := _batch_size_gate("assign_device_area", len(ids))) is not None:
@@ -1295,8 +1343,9 @@ async def _batch_labels(
             for lb in await _get_ws(ctx).list_label_registry()
             if lb.get("label_id")
         }
-    except HomeAssistantWSError as exc:
+    except Exception as exc:
         _audit.warning("registry.%s FAILED reading label registry: %s", op, exc)
+        _audit_summary(op, len(ids), 0, 0, dry_run, "FAILED reading label registry")
         return f"Error reading label registry: {exc}"
     unknown = [a for a in dict.fromkeys([*add, *remove]) if a not in known]
     problems = [f"unknown label id(s) {', '.join(f'`{u}`' for u in unknown)}"] if unknown else []
@@ -1339,7 +1388,9 @@ async def _update_labels(
     if isinstance(target_id, str) and dry_run is True:
         target_id = [target_id]
     if isinstance(target_id, list):
-        ids = _as_targets(target_id)
+        ids, bad = _as_targets(target_id)
+        if bad is not None:
+            return f"Error: {bad}"
         if not ids:
             return f"Error: provide at least one {kind} id."
         if (size := _batch_size_gate(op, len(ids))) is not None:
