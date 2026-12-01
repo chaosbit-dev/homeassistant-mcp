@@ -35,6 +35,12 @@ write to the `homeassistant_mcp.audit` logger.
   **destructive** (needs both gates, dry-run until `confirm=True`): the preview lists
   every entity/device/area carrying the label plus automation/script/scene/group
   references, and a failed preview blocks the delete.
+- **Floors and area labels** (same registry module and gate) — `ha_create_floor`,
+  `ha_assign_area_floor` (`floor_id=""` clears; refuses unknown area/floor) and
+  `ha_update_area_labels` (same read-merge-write as above, but **single-target**: one
+  `area_id`, no batch, no `dry_run`, not routed through `_update_labels`/`_run_batch`).
+  List floors with `ha_get_registry(kind="floor")`. `update_area` sends only the keys
+  passed, so a rename never clears an area's floor or labels. No floor rename/delete.
 - **Batch** (same registry module and gate) — the label, `ha_disable_entity`, area-assignment
   and rename tools accept a list of ids (renames: `{id, name}` objects, display name only).
   One id applies directly as before; more than one is **preview-only until `dry_run=False`**
