@@ -9,9 +9,11 @@ import pytest
 from homeassistant_mcp.ha_ws import HomeAssistantCommandError
 from homeassistant_mcp.tools.registry import (
     ha_create_label,
+    ha_delete_label,
     ha_get_registry,
     ha_update_device_labels,
     ha_update_entity_labels,
+    ha_update_label,
 )
 from tests.test_registry import FakeWS, _FakeContext, _settings
 
@@ -22,6 +24,8 @@ class LabelWS(FakeWS):
     def __init__(
         self,
         *,
+        entities_raise: Exception | None = None,
+        areas_raise: Exception | None = None,
         read_raises: Exception | None = None,
         labels_raise: Exception | None = None,
         devices_raise: Exception | None = None,
@@ -29,10 +33,42 @@ class LabelWS(FakeWS):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        self._entities_raise = entities_raise
+        self._areas_raise = areas_raise
         self._read_raises = read_raises
         self._labels_raise = labels_raise
         self._devices_raise = devices_raise
         self._write_raises = write_raises
+
+    async def list_entity_registry(self) -> list[dict[str, Any]]:
+        self._record("list_entity_registry")
+        if self._entities_raise:
+            raise self._entities_raise
+        return [
+            {"entity_id": "sensor.fridge", "labels": ["a", "b"]},
+            {"entity_id": "light.kitchen", "labels": ["b"]},
+            {"entity_id": "light.none"},
+        ]
+
+    async def list_area_registry(self) -> list[dict[str, Any]]:
+        self._record("list_area_registry")
+        if self._areas_raise:
+            raise self._areas_raise
+        return [
+            {"area_id": "kitchen", "name": "Kitchen", "labels": ["a"]},
+            {"area_id": "hall", "name": "Hall", "labels": []},
+        ]
+
+    async def update_label(self, label_id: str, **fields: Any) -> dict[str, Any]:
+        self._record("update_label", label_id=label_id, **fields)
+        if self._write_raises:
+            raise self._write_raises
+        return {"label_id": label_id, "name": fields.get("name") or "A"}
+
+    async def delete_label(self, label_id: str) -> None:
+        self._record("delete_label", label_id=label_id)
+        if self._write_raises:
+            raise self._write_raises
 
     async def update_entity_registry(self, entity_id: str, **changes: Any) -> dict[str, Any]:
         if self._write_raises:
@@ -101,6 +137,7 @@ class TestGate:
         "call",
         [
             lambda c: ha_create_label(c, name="x"),
+            lambda c: ha_update_label(c, "a", name="x"),
             lambda c: ha_update_entity_labels(c, "sensor.fridge", add=["c"]),
             lambda c: ha_update_device_labels(c, "dev1", add=["c"]),
         ],
@@ -229,3 +266,145 @@ class TestUpdate:
 
         result = await ha_create_label(_ctx(NoId()), name="x")
         assert "no `label_id`" in result
+
+
+class TestUpdateLabel:
+    async def test_sends_only_passed_keys(self) -> None:
+        ws = LabelWS()
+        result = await ha_update_label(_ctx(ws), "a", name="Renamed")
+        assert "Updated label" in result
+        assert ws.write_calls == [
+            (
+                "update_label",
+                {
+                    "label_id": "a",
+                    "name": "Renamed",
+                    "color": None,
+                    "icon": None,
+                    "description": None,
+                },
+            )
+        ]
+
+    async def test_empty_string_passed_through_to_clear(self) -> None:
+        ws = LabelWS()
+        await ha_update_label(_ctx(ws), "a", color="", icon="", description="")
+        kwargs = ws.write_calls[0][1]
+        assert kwargs["color"] == "" and kwargs["icon"] == "" and kwargs["description"] == ""
+        assert kwargs["name"] is None
+
+    async def test_unknown_label_refused(self) -> None:
+        ws = LabelWS()
+        result = await ha_update_label(_ctx(ws), "nope", name="x")
+        assert result.startswith("Refused") and "unknown label" in result
+        assert ws.write_calls == []
+
+    async def test_nothing_to_change_refused(self) -> None:
+        ws = LabelWS()
+        assert "provide at least one" in await ha_update_label(_ctx(ws), "a")
+        assert ws.calls == []
+
+    async def test_empty_name_refused(self) -> None:
+        ws = LabelWS()
+        assert "must not be empty" in await ha_update_label(_ctx(ws), "a", name=" ")
+        assert ws.calls == []
+
+    async def test_bad_id_refused(self) -> None:
+        ws = LabelWS()
+        result = await ha_update_label(_ctx(ws), "A b", name="x")
+        assert "label_id" in result
+        assert ws.calls == []
+
+    async def test_registry_read_failure_refused(self) -> None:
+        ws = LabelWS(labels_raise=HomeAssistantCommandError("boom", "read failed"))
+        result = await ha_update_label(_ctx(ws), "a", name="x")
+        assert "Error reading label registry" in result
+        assert ws.write_calls == []
+
+    async def test_ha_failure_surfaced(self) -> None:
+        ws = LabelWS(write_raises=HomeAssistantCommandError("name_in_use", "duplicate name"))
+        result = await ha_update_label(_ctx(ws), "a", name="B")
+        assert "Error updating label" in result and "duplicate name" in result
+
+
+class TestDeleteLabel:
+    async def test_needs_both_gates(self) -> None:
+        ws = LabelWS()
+        result = await ha_delete_label(_ctx(ws, destructive_enabled=False), "a", confirm=True)
+        assert result.startswith("Refused") and "DESTRUCTIVE" in result
+        assert ws.calls == []
+        result = await ha_delete_label(
+            _ctx(ws, writes_enabled=False, destructive_enabled=True), "a", confirm=True
+        )
+        assert result.startswith("Refused")
+        assert ws.calls == []
+
+    async def test_dry_run_lists_carriers_and_deletes_nothing(self) -> None:
+        ws = LabelWS(related={"automation": ["automation.x"], "person": ["person.p"]})
+        result = await ha_delete_label(_ctx(ws, destructive_enabled=True), "a")
+        assert "DRY RUN" in result
+        assert "`sensor.fridge`" in result and "`light.kitchen`" not in result
+        assert "`Fridge`" in result  # device
+        assert "`Kitchen`" in result  # area
+        assert "automation.x" in result and "person.p" not in result
+        assert ("search_related", {"item_type": "label", "item_id": "a"}) in ws.calls
+        assert ws.write_calls == []
+
+    async def test_preview_truncates_at_25(self) -> None:
+        class Many(LabelWS):
+            async def list_entity_registry(self) -> list[dict[str, Any]]:
+                return [{"entity_id": f"light.l{i}", "labels": ["a"]} for i in range(30)]
+
+        result = await ha_delete_label(_ctx(Many(), destructive_enabled=True), "a")
+        assert "... and 5 more" in result and "`light.l24`" in result
+        assert "`light.l25`" not in result
+
+    async def test_confirm_sends_exactly_one_delete(self) -> None:
+        ws = LabelWS()
+        result = await ha_delete_label(_ctx(ws, destructive_enabled=True), "a", confirm=True)
+        assert result.startswith("Deleted label")
+        assert ws.write_calls == [("delete_label", {"label_id": "a"})]
+
+    async def test_unknown_label_refused(self) -> None:
+        ws = LabelWS()
+        result = await ha_delete_label(_ctx(ws, destructive_enabled=True), "nope", confirm=True)
+        assert "no label" in result
+        assert ws.write_calls == []
+
+    @pytest.mark.parametrize(
+        "knob",
+        ["labels_raise", "entities_raise", "devices_raise", "areas_raise", "related_raises"],
+    )
+    async def test_preview_failure_blocks_delete(self, knob: str) -> None:
+        ws = LabelWS(**{knob: HomeAssistantCommandError("boom", "preview failed")})
+        result = await ha_delete_label(_ctx(ws, destructive_enabled=True), "a", confirm=True)
+        assert "nothing was deleted" in result and "preview failed" in result
+        assert ws.write_calls == []
+
+    async def test_ha_failure_surfaced(self) -> None:
+        ws = LabelWS(write_raises=HomeAssistantCommandError("not_found", "gone"))
+        result = await ha_delete_label(_ctx(ws, destructive_enabled=True), "a", confirm=True)
+        assert "Error deleting label" in result and "gone" in result
+
+    async def test_areas_without_labels_key_block_delete(self) -> None:
+        class NoAreaLabels(LabelWS):
+            async def list_area_registry(self) -> list[dict[str, Any]]:
+                return [{"area_id": "kitchen", "name": "Kitchen"}]
+
+        ws = NoAreaLabels()
+        result = await ha_delete_label(_ctx(ws, destructive_enabled=True), "a", confirm=True)
+        assert "nothing was deleted" in result and "area registry" in result
+        assert ws.write_calls == []
+
+
+class TestUpdateLabelNoop:
+    async def test_same_values_refused(self) -> None:
+        ws = LabelWS()  # label "a": name A, color red, icon None, description None
+        result = await ha_update_label(_ctx(ws), "a", name="A", color="red", icon="")
+        assert "No change" in result
+        assert ws.write_calls == []
+
+    async def test_one_differing_value_sends(self) -> None:
+        ws = LabelWS()
+        await ha_update_label(_ctx(ws), "a", name="A", color="blue")
+        assert len(ws.write_calls) == 1

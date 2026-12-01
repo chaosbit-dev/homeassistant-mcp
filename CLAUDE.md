@@ -30,8 +30,12 @@ write to the `homeassistant_mcp.audit` logger.
   `ha_update_entity_labels`, `ha_update_device_labels`; list with
   `ha_get_registry(kind="label")`. HA's `labels` is a **full-replacement** list, so the
   update tools read the current labels, merge (current + add - remove, deduped) and send
-  the whole list; they take `label_id`s and refuse unknown ids. No label deletion.
-- **Destructive** (`ha_delete_config_entry`) — needs `HA_REGISTRY_DESTRUCTIVE_ENABLED`
+  the whole list; they take `label_id`s and refuse unknown ids. `ha_update_label` edits a
+  label (empty string clears colour/icon/description). `ha_delete_label` is
+  **destructive** (needs both gates, dry-run until `confirm=True`): the preview lists
+  every entity/device/area carrying the label plus automation/script/scene/group
+  references, and a failed preview blocks the delete.
+- **Destructive** (`ha_delete_config_entry`, `ha_delete_label`) — needs `HA_REGISTRY_DESTRUCTIVE_ENABLED`
   *in addition to* the write gate, and stays **dry-run until `confirm=True`**. The
   two gates are independent on purpose: enabling writes for a rename must not also
   enable integration deletion. The impact preview is computed before anything is

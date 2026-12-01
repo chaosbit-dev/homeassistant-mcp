@@ -333,6 +333,35 @@ class HomeAssistantWebSocketClient:
         result = await self.command("config/label_registry/create", **fields)
         return self._unwrap(result, "label_entry")
 
+    async def update_label(
+        self,
+        label_id: str,
+        name: str | None = None,
+        color: str | None = None,
+        icon: str | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        """``config/label_registry/update`` — only passed keys are sent.
+
+        ``None`` means "leave alone" (key omitted). For ``color``, ``icon`` and
+        ``description`` an empty string means "clear" and is sent as an explicit null.
+        """
+        fields: dict[str, Any] = {}
+        if name is not None:
+            fields["name"] = name
+        if color is not None:
+            fields["color"] = color or None
+        if icon is not None:
+            fields["icon"] = icon or None
+        if description is not None:
+            fields["description"] = description or None
+        result = await self.command("config/label_registry/update", label_id=label_id, **fields)
+        return self._unwrap(result, "label_entry")
+
+    async def delete_label(self, label_id: str) -> None:
+        """``config/label_registry/delete`` — HA strips the label from everything itself."""
+        await self.command("config/label_registry/delete", label_id=label_id)
+
     # NOTE: there is deliberately no delete_config_entry here. Home Assistant
     # exposes no WebSocket command for it — both config_entries/delete and
     # config_entries/remove answer `unknown_command` (verified live 2026-09-03).
