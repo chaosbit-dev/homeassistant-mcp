@@ -35,6 +35,11 @@ write to the `homeassistant_mcp.audit` logger.
   **destructive** (needs both gates, dry-run until `confirm=True`): the preview lists
   every entity/device/area carrying the label plus automation/script/scene/group
   references, and a failed preview blocks the delete.
+- **Batch** (same registry module and gate) — the label, `ha_disable_entity`, area-assignment
+  and rename tools accept a list of ids (renames: `{id, name}` objects, display name only).
+  One id applies directly as before; more than one is **preview-only until `dry_run=False`**
+  (default `True`), max 100, registries read once, any unknown target/label refuses the whole
+  batch, and per-target failures don't abort the rest. Helper: `_run_batch` in `registry.py`.
 - **Destructive** (`ha_delete_config_entry`, `ha_delete_label`) — needs `HA_REGISTRY_DESTRUCTIVE_ENABLED`
   *in addition to* the write gate, and stays **dry-run until `confirm=True`**. The
   two gates are independent on purpose: enabling writes for a rename must not also
