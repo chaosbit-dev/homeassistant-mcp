@@ -26,8 +26,8 @@ from mcp.server.mcpserver import Context  # noqa: TC002 — MCPServer resolves a
 from mcp.types import ToolAnnotations
 
 from homeassistant_mcp.ha_ws import HomeAssistantWSError
+from homeassistant_mcp.labels import LABEL_ID_ERROR, valid_label_id
 from homeassistant_mcp.server import mcp
-from homeassistant_mcp.tools.entities import LABEL_ID_ERROR, valid_label_id
 
 if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient

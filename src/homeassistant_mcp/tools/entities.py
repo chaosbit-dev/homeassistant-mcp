@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import TYPE_CHECKING, Any
 
 from mcp.server.mcpserver import Context  # noqa: TC002 — MCPServer resolves annotations at runtime
@@ -12,6 +11,7 @@ from mcp.types import ToolAnnotations
 if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient
 
+from homeassistant_mcp.labels import LABEL_ID_ERROR, valid_label_id
 from homeassistant_mcp.server import mcp
 
 READ_ONLY = ToolAnnotations(
@@ -20,14 +20,6 @@ READ_ONLY = ToolAnnotations(
     idempotent_hint=True,
     open_world_hint=False,
 )
-
-_LABEL_ID_RE = re.compile(r"^[a-z0-9_\-]+$")
-LABEL_ID_ERROR = "Error: `label` must be a label_id (lowercase letters, digits, `_`, `-`)."
-
-
-def valid_label_id(label: str) -> bool:
-    """True if `label` is safe to interpolate into a template as a label id."""
-    return _LABEL_ID_RE.fullmatch(label) is not None
 
 
 def _get_ha(ctx: Context[Any, Any]) -> HomeAssistantClient:
