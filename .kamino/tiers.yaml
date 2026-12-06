@@ -2,6 +2,56 @@
 # read it from `main` only. The first pattern a path matches decides its tier; a path no pattern names is tier 1.
 version: 1
 patterns:
-  # Warranty ceiling (kamino#481): every path is tier 2 until the post-cutover warranty ends, so the merge
-  # controller merges only tier 0 on its own. Delete this file after the warranty.
-  - {pattern: "**", tier: 2}
+  # Image build inputs: they decide what the container image contains.
+  # Build recipe for the image.
+  - {pattern: "Dockerfile", tier: 2}
+  # Absent today; adding one changes the build context, so it is tier 2.
+  - {pattern: ".dockerignore", tier: 2}
+  # Dependencies and entry points of the image.
+  - {pattern: "pyproject.toml", tier: 2}
+  # Locked dependency versions that ship in the image.
+  - {pattern: "uv.lock", tier: 2}
+  # Callers and kill switches: who may call the server, the write gates, tool registration.
+  # Cloudflare Access JWT check: decides who may call the server.
+  - {pattern: "src/homeassistant_mcp/access.py", tier: 2}
+  # Kill switches (HA_PERSON_WRITES_ENABLED, HA_REGISTRY_WRITE_ENABLED, HA_REGISTRY_DESTRUCTIVE_ENABLED) and Access settings.
+  - {pattern: "src/homeassistant_mcp/config.py", tier: 2}
+  # Tool registration and transport security.
+  - {pattern: "src/homeassistant_mcp/server.py", tier: 2}
+  # Home Assistant write surface.
+  # REST client: state reads and service calls.
+  - {pattern: "src/homeassistant_mcp/client.py", tier: 2}
+  # WebSocket client: holds the admin token used for registry and person writes.
+  - {pattern: "src/homeassistant_mcp/ha_ws.py", tier: 2}
+  # Target resolution and audit logging for service calls.
+  - {pattern: "src/homeassistant_mcp/targets.py", tier: 2}
+  # Label ids are interpolated into HA templates.
+  - {pattern: "src/homeassistant_mcp/labels.py", tier: 2}
+  # Arbitrary Home Assistant service calls.
+  - {pattern: "src/homeassistant_mcp/tools/services.py", tier: 2}
+  # Entity, device, area, label and floor registry writes.
+  - {pattern: "src/homeassistant_mcp/tools/registry.py", tier: 2}
+  # Person writes, including presence bindings.
+  - {pattern: "src/homeassistant_mcp/tools/person.py", tier: 2}
+  # Automation writes.
+  - {pattern: "src/homeassistant_mcp/tools/automations.py", tier: 2}
+  # Tests that guard the above.
+  # Guards access.py.
+  - {pattern: "tests/test_access.py", tier: 2}
+  # Guards client.py.
+  - {pattern: "tests/test_client.py", tier: 2}
+  # Guards ha_ws.py.
+  - {pattern: "tests/test_ha_ws.py", tier: 2}
+  # Guards tools/services.py.
+  - {pattern: "tests/test_services.py", tier: 2}
+  # Guards targets.py and service target resolution.
+  - {pattern: "tests/test_service_targets.py", tier: 2}
+  # Guard tools/registry.py (core, batch, floors, labels).
+  - {pattern: "tests/test_registry.py", tier: 2}
+  - {pattern: "tests/test_registry_batch.py", tier: 2}
+  - {pattern: "tests/test_registry_floors.py", tier: 2}
+  - {pattern: "tests/test_registry_labels.py", tier: 2}
+  # Guards tools/person.py.
+  - {pattern: "tests/test_person.py", tier: 2}
+  # Guards tools/automations.py.
+  - {pattern: "tests/test_automations.py", tier: 2}
