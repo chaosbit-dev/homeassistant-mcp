@@ -2,6 +2,33 @@
 # read it from `main` only. The first pattern a path matches decides its tier; a path no pattern names is tier 1.
 version: 1
 patterns:
-  # Warranty ceiling (kamino#481): every path is tier 2 until the post-cutover warranty ends, so the merge
-  # controller merges only tier 0 on its own. Delete this file after the warranty.
-  - {pattern: "**", tier: 2}
+  # Image build inputs: they decide what the container image contains.
+  - {pattern: "Dockerfile", tier: 2}
+  - {pattern: ".dockerignore", tier: 2}
+  - {pattern: "pyproject.toml", tier: 2}
+  - {pattern: "uv.lock", tier: 2}
+  # Callers and kill switches: who may call the server, the write gates, tool registration.
+  - {pattern: "src/homeassistant_mcp/access.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/config.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/server.py", tier: 2}
+  # Home Assistant write surface: REST and service calls, admin WebSocket token, target resolution, registry and person writes.
+  - {pattern: "src/homeassistant_mcp/client.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/ha_ws.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/targets.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/labels.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/tools/services.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/tools/registry.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/tools/person.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/tools/automations.py", tier: 2}
+  # Tests that guard the above.
+  - {pattern: "tests/test_access.py", tier: 2}
+  - {pattern: "tests/test_client.py", tier: 2}
+  - {pattern: "tests/test_ha_ws.py", tier: 2}
+  - {pattern: "tests/test_services.py", tier: 2}
+  - {pattern: "tests/test_service_targets.py", tier: 2}
+  - {pattern: "tests/test_registry.py", tier: 2}
+  - {pattern: "tests/test_registry_batch.py", tier: 2}
+  - {pattern: "tests/test_registry_floors.py", tier: 2}
+  - {pattern: "tests/test_registry_labels.py", tier: 2}
+  - {pattern: "tests/test_person.py", tier: 2}
+  - {pattern: "tests/test_automations.py", tier: 2}
