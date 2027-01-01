@@ -93,7 +93,7 @@ a session id, and `ListToolsRequest` in the origin logs.
 The server no longer trusts the tunnel alone. In HTTP mode it validates the
 `Cf-Access-Jwt-Assertion` header on every request: signature against the team's
 keys (`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`), `aud` equal to
-`HA_ACCESS_AUD`, `iss` equal to the team domain, and optionally the email against
-`HA_ACCESS_ALLOWED_EMAILS`. It fails closed: startup errors unless `HA_ACCESS_AUD` and
-`HA_ACCESS_TEAM_DOMAIN` are set, or `HA_REQUIRE_ACCESS_JWT=false`. See the README's HTTP
-section.
+`HA_ACCESS_AUD`, and `iss` equal to the team domain. The verified email must then match an
+`HA_IDENTITIES` entry, which decides whose token is used ([per-caller-identity.md](per-caller-identity.md)).
+It fails closed: startup errors unless `HA_ACCESS_AUD`, `HA_ACCESS_TEAM_DOMAIN` and
+`HA_IDENTITIES` are set, or `HA_REQUIRE_ACCESS_JWT=false`. See the README's HTTP section.

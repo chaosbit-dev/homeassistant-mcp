@@ -32,7 +32,7 @@ these are set (placeholders shown), or `HA_REQUIRE_ACCESS_JWT=false`:
 ```bash
 HA_ACCESS_AUD=<your-access-aud>
 HA_ACCESS_TEAM_DOMAIN=<your-team>.cloudflareaccess.com
-HA_ACCESS_ALLOWED_EMAILS=you@example.com,alt@example.com   # optional; empty by default
+HA_IDENTITIES='[{"name":"you","emails":["you@example.com"],"role":"owner","token_env":"HA_TOKEN"}]'
 ```
 
 For public exposure to the Claude app (Cloudflare Tunnel + Access Managed OAuth),

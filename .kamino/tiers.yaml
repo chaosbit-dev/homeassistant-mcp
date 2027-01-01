@@ -16,6 +16,11 @@ patterns:
   - {pattern: "src/homeassistant_mcp/access.py", tier: 2}
   # Kill switches (HA_PERSON_WRITES_ENABLED, HA_REGISTRY_WRITE_ENABLED, HA_REGISTRY_DESTRUCTIVE_ENABLED) and Access settings.
   - {pattern: "src/homeassistant_mcp/config.py", tier: 2}
+  # Who each caller is, and which token they act with.
+  - {pattern: "src/homeassistant_mcp/identity.py", tier: 2}
+  - {pattern: "src/homeassistant_mcp/callers.py", tier: 2}
+  # What a household caller may do.
+  - {pattern: "src/homeassistant_mcp/household.py", tier: 2}
   # Tool registration and transport security.
   - {pattern: "src/homeassistant_mcp/server.py", tier: 2}
   # Home Assistant write surface.
@@ -38,6 +43,10 @@ patterns:
   # Tests that guard the above.
   # Guards access.py.
   - {pattern: "tests/test_access.py", tier: 2}
+  # Guard identity.py, household.py and callers.py.
+  - {pattern: "tests/test_identity.py", tier: 2}
+  - {pattern: "tests/test_household.py", tier: 2}
+  - {pattern: "tests/test_per_caller.py", tier: 2}
   # Guards client.py.
   - {pattern: "tests/test_client.py", tier: 2}
   # Guards ha_ws.py.

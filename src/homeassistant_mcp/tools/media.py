@@ -33,6 +33,7 @@ from mcp.types import ToolAnnotations
 if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient
 
+from homeassistant_mcp.callers import get_ha
 from homeassistant_mcp.server import mcp
 
 WRITE_ACTION = ToolAnnotations(
@@ -58,8 +59,7 @@ _SERVICE_MAP: dict[str, str] = {
 
 
 def _get_ha(ctx: Context[Any, Any]) -> HomeAssistantClient:
-    ha: HomeAssistantClient = ctx.request_context.lifespan_context["ha"]
-    return ha
+    return get_ha(ctx)
 
 
 def _format_service_result(service: str, entity_id: str, result: list[dict[str, Any]]) -> str:

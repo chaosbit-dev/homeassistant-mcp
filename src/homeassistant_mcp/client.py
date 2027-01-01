@@ -18,10 +18,10 @@ class CameraUnavailableError(RuntimeError):
 class HomeAssistantClient:
     """Async client for Home Assistant REST API."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, token: str | None = None) -> None:
         self.base_url = settings.url.rstrip("/")
         self._headers = {
-            "Authorization": f"Bearer {settings.token}",
+            "Authorization": f"Bearer {token or settings.token}",
             "Content-Type": "application/json",
         }
         self._timeout = httpx.Timeout(settings.request_timeout)
@@ -97,6 +97,11 @@ class HomeAssistantClient:
         resp = await self.client.post("/template", json={"template": template})
         resp.raise_for_status()
         return resp.text
+
+    async def label_entities(self, label: str) -> set[str]:
+        """Entity ids carrying a label. `label` must already be a valid label id."""
+        rendered = await self.render_template(f"{{{{ label_entities('{label}') | tojson }}}}")
+        return {str(eid) for eid in json.loads(rendered)}
 
     # ── Area helpers (via template API) ──────────────────────────
 

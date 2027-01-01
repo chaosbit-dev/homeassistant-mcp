@@ -26,6 +26,7 @@ import httpx
 from mcp.server.mcpserver import Context  # noqa: TC002 — MCPServer resolves annotations at runtime
 from mcp.types import ToolAnnotations
 
+from homeassistant_mcp.callers import get_ha, get_ws
 from homeassistant_mcp.ha_ws import HomeAssistantWSError
 from homeassistant_mcp.labels import LABEL_ID_ERROR, valid_label_id
 from homeassistant_mcp.server import mcp
@@ -65,14 +66,12 @@ _REFERENCING_TYPES = ("automation", "script", "scene", "group")
 
 
 def _get_ws(ctx: Context[Any, Any]) -> HomeAssistantWebSocketClient:
-    ws: HomeAssistantWebSocketClient = ctx.request_context.lifespan_context["ha_ws"]
-    return ws
+    return get_ws(ctx)
 
 
 def _get_rest(ctx: Context[Any, Any]) -> HomeAssistantClient:
     """The REST client. Needed because config-entry DELETE has no WS command."""
-    ha: HomeAssistantClient = ctx.request_context.lifespan_context["ha"]
-    return ha
+    return get_ha(ctx)
 
 
 def _get_settings(ctx: Context[Any, Any]) -> Settings:
