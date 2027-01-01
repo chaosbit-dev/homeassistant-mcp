@@ -116,6 +116,9 @@ async def ha_call_service(
         )
         return f"Error: {exc}"
 
+    if dry_run:
+        ha.check_call(domain, service, service_data)
+
     resolved: list[str] | None
     note = ""
     if has_groups:
@@ -144,7 +147,6 @@ async def ha_call_service(
         all_note = f"Note: `all` targets every entity of the `{domain}` domain (not previewed)."
 
     if dry_run:
-        ha.check_call(domain, service, service_data)
         audit_call(tool, domain, service, keys, resolved, dry_run=True, match_all=match_all)
         lines = [f"Dry run: `{domain}.{service}` was NOT called."]
         lines += [all_note] if all_note else []

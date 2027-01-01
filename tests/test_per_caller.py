@@ -293,10 +293,19 @@ def test_owner_is_not_held_to_household_limits(caller: Caller, services: respx.R
     assert caller.call(OWNER, "ha_set_automation", **args)[0] is False
 
 
-def test_dry_run_of_a_refused_call_is_refused(caller: Caller) -> None:
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"domain": "rest_command", "service": "x"},
+        {"domain": "light", "service": "turn_on", "data": {"area_id": "den"}},
+    ],
+)
+def test_dry_run_of_a_refused_call_is_refused(
+    caller: Caller, caplog: pytest.LogCaptureFixture, args: dict[str, Any]
+) -> None:
     caller.open(HOUSE)
-    args = {"domain": "rest_command", "service": "x", "dry_run": True}
-    assert caller.call(HOUSE, "ha_call_service", **args)[0] is True
+    assert caller.call(HOUSE, "ha_call_service", dry_run=True, **args)[0] is True
+    assert "caller=hugo tool=ha_call_service REFUSED" in caplog.text
 
 
 def test_failed_change_is_audited(
