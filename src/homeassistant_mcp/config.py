@@ -9,7 +9,7 @@ from homeassistant_mcp.identity import IdentityConfig
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="HA_")
+    model_config = SettingsConfigDict(env_prefix="HA_", hide_input_in_errors=True)
 
     url: str = Field(description="Home Assistant base URL (e.g., http://ha.example.internal:8123)")
     token: str = Field(description="Long-Lived Access Token from HA")

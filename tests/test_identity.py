@@ -60,6 +60,32 @@ def test_unusable_list_is_refused(entries: list[Any], env: dict[str, str], match
     assert "owner-token" not in str(exc.value)
 
 
+def test_one_admin_ws_token_cannot_serve_two_owners() -> None:
+    second = {**HOUSE, "role": "owner"}
+    with pytest.raises(IdentityError, match="one owner"):
+        load_identities(_settings(OWNER, second, ws_token="ws-admin"), ENV)
+    assert len(load_identities(_settings(OWNER, second), ENV)) == 3
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"email": "private@example.com"},
+        {"emails": "private@example.com"},
+        {"token_env": "eyJhbGciOi.private@example.com"},
+    ],
+)
+def test_startup_errors_never_show_what_was_configured(
+    change: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HA_URL", "http://ha.test:8123")
+    monkeypatch.setenv("HA_TOKEN", "owner-token")
+    monkeypatch.setenv("HA_IDENTITIES", json.dumps([{**HOUSE, **change}]))
+    with pytest.raises(ValueError) as exc:
+        Settings()
+    assert "private" not in str(exc.value)
+
+
 @pytest.mark.parametrize(
     "change", [{"role": "admin"}, {"name": "b\n"}, {"name": "%s"}, {"emails": []}, {"mode": "x"}]
 )

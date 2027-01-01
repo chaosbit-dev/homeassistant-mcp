@@ -30,13 +30,14 @@ class IdentityError(Exception):
 class IdentityConfig(BaseModel):
     """One `HA_IDENTITIES` entry as configured: the token is named, never held."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     # Audit lines carry the name, so it is a plain slug: no spaces, newlines or `%`.
     name: str = Field(pattern=r"^[a-z0-9_-]+$")
     emails: list[str] = Field(min_length=1)
     role: Role
-    token_env: str
+    # A variable name, never a token: the pattern rejects a pasted one before it can be logged.
+    token_env: str = Field(pattern=r"^[A-Z][A-Z0-9_]*$")
     deny_entities: list[str] = Field(
         default_factory=list,
         description="Entity id globs a household caller may not control. Reads still work.",
@@ -56,6 +57,8 @@ def load_identities(settings: Settings, environ: Mapping[str, str]) -> dict[str,
     """Resolve the identity list to lower-cased email -> identity, or raise IdentityError."""
     if not settings.identities:
         raise IdentityError("HA_IDENTITIES is empty: no one could call this server.")
+    if settings.ws_token and sum(e.role == "owner" for e in settings.identities) > 1:
+        raise IdentityError("HA_WS_TOKEN belongs to one owner; unset it to list several.")
     by_email: dict[str, Identity] = {}
     names: set[str] = set()
     tokens: set[str] = set()

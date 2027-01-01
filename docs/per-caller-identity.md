@@ -29,14 +29,14 @@ Stdio, and HTTP with `HA_REQUIRE_ACCESS_JWT=false`, have no caller to verify. Th
 
 `token_env` names a variable; the token itself is never in this list. The server does not start
 when the list is empty, a token variable is unset, two entries share a name, an email or a
-token, or an owner has `deny_entities`.
+token, an owner has `deny_entities`, or several owners are listed while `HA_WS_TOKEN` is set.
 
 ## Roles
 
 | | `owner` | `household` |
 |---|---|---|
 | Tools | all, behind the existing `HA_*_ENABLED` gates | `HOUSEHOLD_TOOLS` |
-| Services | any | `HOUSEHOLD_SERVICES`, on exact entity ids of the same domain |
+| Services | any | `HOUSEHOLD_SERVICES`, with the listed data keys only, on exact entity ids of the same domain |
 | `deny_entities` | not allowed | may be read, not controlled |
 | Automations | all | run only, with their conditions respected |
 | Home Assistant user | admin | must **not** be an admin |
@@ -48,6 +48,10 @@ be a full-rights mistake. With a non-admin token, Home Assistant itself refuses 
 and integration writes. The token alone is not enough either: Home Assistant does not check
 permissions on most service calls, so a raw `rest_command` can skip a guard that lives inside a
 script. `check_service` covers that gap.
+
+**Scripts and automations run without caller variables.** Home Assistant lets `variables` in the
+call override the script's or automation's own, which can defeat a condition or change which
+service a script calls. So a household caller cannot fill in script fields.
 
 **These limits apply to this connector only.** The same person can still do whatever their
 account allows in the Home Assistant app.
@@ -69,7 +73,9 @@ area, else its device's area. The owner still uses templates.
 ## Audit
 
 The `homeassistant_mcp.audit` logger prefixes each line with `caller=<name>`, never the email.
-Every change gets a `tool=<name> done` or `failed` line, and every refusal a `REFUSED` line.
+Every call to a tool that can change something gets a `tool=<name>` line ending in `returned`,
+`failed`, or `cancelled, outcome unknown`, and every refusal a `REFUSED` line. `returned` is not
+proof of a change: a tool can return an error as text.
 Reads are not logged by person. Home Assistant's own logbook shows the person as well, because
 the token is theirs.
 

@@ -7,15 +7,19 @@ import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+import anyio
 import httpx
 import pytest
 import respx
+from mcp.server.mcpserver import Context
 from starlette.testclient import TestClient
 
 import homeassistant_mcp.ha_ws as ha_ws
+from homeassistant_mcp import callers
+from homeassistant_mcp.client import CameraUnavailableError, HomeAssistantClient
 from homeassistant_mcp.config import Settings
 from homeassistant_mcp.household import HOUSEHOLD_TOOLS
-from homeassistant_mcp.identity import IdentityError
+from homeassistant_mcp.identity import IDENTITY_SCOPE_KEY, Identity, IdentityError
 from homeassistant_mcp.server import build_http_app, mcp
 from tests.test_access import AUD, JWKS_URL, TEAM_DOMAIN, _make_key, _sign
 
@@ -41,7 +45,7 @@ class FakeHA:
     """Answers the WebSocket API, recording which token sent which command."""
 
     def __init__(self) -> None:
-        self.house_is_admin = False
+        self.house_is_admin = self.house_is_owner = False
         self.seen: list[tuple[str, str]] = []
 
     @asynccontextmanager
@@ -64,7 +68,8 @@ class FakeSocket:
         self.ha.seen.append((self.token, msg["type"]))
         result: Any = []
         if msg["type"] == "auth/current_user":
-            result = {"name": "x", "is_admin": self.ha.house_is_admin, "is_owner": False}
+            result = {"name": "x", "is_admin": self.ha.house_is_admin}
+            result["is_owner"] = self.ha.house_is_owner
         self.out.append({"id": msg["id"], "type": "result", "success": True, "result": result})
 
     async def recv(self) -> str:
@@ -176,7 +181,8 @@ def test_someone_elses_session_does_not_lend_their_token(
 ) -> None:
     caller.open(OWNER)
     caller.call(HOUSE, "ha_toggle", entity_id="switch.lamp", action="on")
-    assert TOKENS[OWNER] not in _tokens(services)
+    caller.call(OWNER, "ha_toggle", entity_id="switch.lamp", action="on")
+    assert _tokens(services) == [TOKENS[HOUSE], TOKENS[OWNER]]
 
 
 def test_unknown_email_is_forbidden(
@@ -236,7 +242,7 @@ def test_changes_are_audited_by_name_and_reads_are_not(
     assert "caller=hugo" not in caplog.text
     # ha_set_light writes no audit line of its own.
     caller.call(HOUSE, "ha_set_light", entity_id="light.a")
-    assert "caller=hugo tool=ha_set_light done" in caplog.text
+    assert "caller=hugo tool=ha_set_light returned" in caplog.text
     caller.call(OWNER, "ha_toggle", entity_id="light.a")
     assert "caller=olive ha_toggle 'light.toggle'" in caplog.text
     assert HOUSE not in caplog.text
@@ -255,6 +261,98 @@ def test_household_token_of_an_admin_is_refused(
     assert caller.call(HOUSE, "ha_toggle", entity_id="light.a")[0] is False
     caller.call(HOUSE, "ha_toggle", entity_id="light.a")
     assert fake_ha.seen.count((TOKENS[HOUSE], "auth/current_user")) == 2
+
+
+def test_household_token_of_an_owner_is_refused(caller: Caller, fake_ha: FakeHA) -> None:
+    fake_ha.house_is_owner = True
+    caller.open(HOUSE)
+    assert caller.call(HOUSE, "ha_list_areas")[0] is True
+
+
+def test_admin_check_is_repeated_hourly(
+    caller: Caller, fake_ha: FakeHA, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caller.open(HOUSE)
+    assert caller.call(HOUSE, "ha_list_areas")[0] is False
+    fake_ha.house_is_admin = True
+    assert caller.call(HOUSE, "ha_list_areas")[0] is False
+    monkeypatch.setattr(callers, "ADMIN_CHECK_SECONDS", 0.0)
+    assert caller.call(HOUSE, "ha_list_areas")[0] is True
+
+
+def test_owner_is_not_held_to_household_limits(caller: Caller, services: respx.Route) -> None:
+    caller.open(OWNER)
+    for args in (
+        {"domain": "rest_command", "service": "x", "data": {"variables": {"a": 1}}},
+        {"domain": "automation", "service": "turn_off", "entity_id": "automation.a"},
+        {"domain": "switch", "service": "turn_off", "entity_id": "switch.modem"},
+    ):
+        assert caller.call(OWNER, "ha_call_service", **args)[0] is False
+    assert services.call_count == 3
+    args = {"entity_id": "automation.a", "action": "disable"}
+    assert caller.call(OWNER, "ha_set_automation", **args)[0] is False
+
+
+def test_dry_run_of_a_refused_call_is_refused(caller: Caller) -> None:
+    caller.open(HOUSE)
+    args = {"domain": "rest_command", "service": "x", "dry_run": True}
+    assert caller.call(HOUSE, "ha_call_service", **args)[0] is True
+
+
+def test_failed_change_is_audited(
+    caller: Caller, services: respx.Route, caplog: pytest.LogCaptureFixture
+) -> None:
+    services.mock(return_value=httpx.Response(500))
+    caller.open(HOUSE)
+    assert caller.call(HOUSE, "ha_set_light", entity_id="light.a")[0] is True
+    assert "caller=hugo tool=ha_set_light failed" in caplog.text
+
+
+async def test_cancelled_change_is_audited_and_the_name_is_cleared(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = Settings(url="http://ha.test:8123", token="t")
+    me = Identity(name="olive", role="owner", token="t", ws_token="t")
+    clients = callers.CallerClients.build(settings, me)
+
+    async def hang(*_: Any) -> None:
+        await anyio.sleep(30)
+
+    monkeypatch.setattr(clients.ha, "call_service", hang)
+    request = type("Req", (), {"scope": {IDENTITY_SCOPE_KEY: me}})()
+    inner = type(
+        "Inner", (), {"lifespan_context": {"clients": {"olive": clients}}, "request": request}
+    )()
+    ctx: Any = Context(mcp_server=mcp, request_context=inner)
+    with anyio.move_on_after(0.05) as scope:
+        await mcp.call_tool("ha_set_light", {"entity_id": "light.a"}, ctx)
+    assert scope.cancelled_caught
+    assert "caller=olive tool=ha_set_light cancelled, outcome unknown" in caplog.text
+    assert callers.current_caller.get() is None
+
+
+@pytest.mark.parametrize("bad", ["../webhook/abc", "..", "a/../../../auth/x", "a?b=c", ""])
+async def test_ids_cannot_reach_another_endpoint(ha_client: HomeAssistantClient, bad: str) -> None:
+    await ha_client.start()
+    with respx.mock(assert_all_called=False) as router:
+        router.route().mock(return_value=httpx.Response(404))
+        seen = 0
+        for read, prefix in (
+            (ha_client.get_state, "/api/states/"),
+            (ha_client.get_camera_image, "/api/camera_proxy/"),
+            (lambda v: ha_client.get_history("light.a", v), "/api/history/period/"),
+            (ha_client.get_logbook, "/api/logbook/"),
+            (ha_client.delete_config_entry, "/api/config/config_entries/entry/"),
+        ):
+            with pytest.raises((ValueError, httpx.HTTPStatusError, CameraUnavailableError)):
+                await read(bad)
+            for call in list(router.calls)[seen:]:
+                path = call.request.url.raw_path.decode().split("?filter")[0]
+                assert path.startswith(prefix)
+                assert "/" not in path.removeprefix(prefix)
+                assert "?" not in path
+            seen = len(router.calls)
+    await ha_client.stop()
 
 
 def test_household_area_read_uses_only_their_token(caller: Caller, fake_ha: FakeHA) -> None:

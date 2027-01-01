@@ -7,6 +7,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ListToolsResult, TextContent
@@ -104,11 +105,11 @@ class HomeAssistantMCPServer(MCPServer[Any]):
         context: Context[Any, Any],
     ) -> Any:
         tool = self._tool_manager.get_tool(name)
-        if tool is None or not _offered(clients.identity, name):
+        if not _offered(clients.identity, name):
             # An unregistered name is the caller's text, so it is not logged.
             _audit.warning("tool=%s REFUSED — not offered", name if tool else "(unknown)")
             return _refusal("Unknown tool.")
-        changes = tool.annotations is None or not tool.annotations.read_only_hint
+        changes = tool is not None and not (tool.annotations and tool.annotations.read_only_hint)
         try:
             await clients.check_not_admin()
             result = await super().call_tool(name, arguments, context)
@@ -120,8 +121,14 @@ class HomeAssistantMCPServer(MCPServer[Any]):
             if changes:
                 _audit.warning("tool=%s failed", name)
             raise
+        except anyio.get_cancelled_exc_class():
+            if changes:
+                # Home Assistant may already have acted.
+                _audit.warning("tool=%s cancelled, outcome unknown", name)
+            raise
         if changes:
-            _audit.info("tool=%s done", name)
+            # Not "done": a tool can return an error as text.
+            _audit.info("tool=%s returned", name)
         return result
 
 

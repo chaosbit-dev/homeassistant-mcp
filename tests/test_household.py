@@ -52,6 +52,14 @@ def test_allowed(domain: str, service: str, data: dict[str, Any]) -> None:
         ("automation", "trigger", {"entity_id": "automation.a"}),
         ("automation", "trigger", {"entity_id": "automation.a", "skip_condition": True}),
         ("automation", "trigger", {"entity_id": "automation.a", "skip_condition": 0}),
+        # Caller variables override the script's or automation's own.
+        ("script", "turn_on", {"entity_id": "script.a", "variables": {"service": "x.y"}}),
+        (
+            "automation",
+            "trigger",
+            {"entity_id": "automation.a", "skip_condition": False, "variables": {"safe": True}},
+        ),
+        ("light", "turn_on", {"entity_id": "light.a", "unlisted": 1}),
         # Targets that hide what is controlled.
         ("switch", "turn_off", {}),
         ("switch", "turn_off", {"entity_id": []}),
@@ -74,8 +82,13 @@ def test_refused(domain: str, service: str, data: dict[str, Any]) -> None:
         check_service(domain, service, data, DENY)
 
 
+def test_no_service_lets_variables_through() -> None:
+    keys = [k for services in HOUSEHOLD_SERVICES.values() for k in services.values()]
+    assert not any("variables" in k for k in keys)
+
+
 def test_automations_can_only_be_run() -> None:
-    assert HOUSEHOLD_SERVICES["automation"] == {"trigger"}
+    assert set(HOUSEHOLD_SERVICES["automation"]) == {"trigger"}
     assert "homeassistant" not in HOUSEHOLD_SERVICES
 
 

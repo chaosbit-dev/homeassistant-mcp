@@ -45,33 +45,76 @@ HOUSEHOLD_TOOLS = frozenset(
     }
 )
 
-_ON_OFF = frozenset({"turn_on", "turn_off", "toggle"})
+_NONE: frozenset[str] = frozenset()
+_ON_OFF = {"turn_on": _NONE, "turn_off": _NONE, "toggle": _NONE}
+_LIGHT = frozenset(
+    {"brightness", "brightness_pct", "brightness_step", "brightness_step_pct", "transition"}
+    | {"color_temp_kelvin", "color_name", "rgb_color", "hs_color", "xy_color", "effect", "flash"}
+)
 
-# Services a household caller may call, by domain. `automation` has only `trigger`: turning
-# an automation off is silent until someone notices. `scene` has only `turn_on`:
-# `scene.apply` and `scene.create` take arbitrary entity states.
-HOUSEHOLD_SERVICES: dict[str, frozenset[str]] = {
-    "automation": frozenset({"trigger"}),
-    "button": frozenset({"press"}),
-    "climate": frozenset(
-        {"set_temperature", "set_hvac_mode", "set_preset_mode", "set_fan_mode"}
-        | {"turn_on", "turn_off"}
-    ),
-    "cover": frozenset(
-        {"open_cover", "close_cover", "stop_cover", "toggle", "set_cover_position"}
-    ),
-    "fan": _ON_OFF | {"set_percentage", "set_preset_mode", "oscillate", "set_direction"},
-    "input_button": frozenset({"press"}),
-    "light": _ON_OFF,
-    "media_player": _ON_OFF
-    | {"volume_set", "volume_up", "volume_down", "volume_mute"}
-    | {"media_play", "media_pause", "media_stop", "media_play_pause"}
-    | {"media_next_track", "media_previous_track"}
-    | {"select_source", "select_sound_mode", "play_media"},
-    "scene": frozenset({"turn_on"}),
-    "script": frozenset({"turn_on", "turn_off"}),
+# What a household caller may call: domain -> service -> the data keys it may carry besides
+# `entity_id`. Keys are listed because some of them carry power of their own: `variables` on
+# a script or automation overrides its own variables, and with them its conditions and even
+# which service it calls.
+#
+# `automation` has only `trigger`: turning an automation off is silent until someone notices.
+# `scene` has only `turn_on`: `scene.apply` and `scene.create` take arbitrary entity states.
+HOUSEHOLD_SERVICES: dict[str, dict[str, frozenset[str]]] = {
+    "automation": {"trigger": frozenset({"skip_condition"})},
+    "button": {"press": _NONE},
+    "climate": {
+        "set_temperature": frozenset(
+            {"temperature", "target_temp_high", "target_temp_low", "hvac_mode"}
+        ),
+        "set_hvac_mode": frozenset({"hvac_mode"}),
+        "set_preset_mode": frozenset({"preset_mode"}),
+        "set_fan_mode": frozenset({"fan_mode"}),
+        "turn_on": _NONE,
+        "turn_off": _NONE,
+    },
+    "cover": {
+        "open_cover": _NONE,
+        "close_cover": _NONE,
+        "stop_cover": _NONE,
+        "toggle": _NONE,
+        "set_cover_position": frozenset({"position"}),
+    },
+    "fan": {
+        **_ON_OFF,
+        "turn_on": frozenset({"percentage", "preset_mode"}),
+        "set_percentage": frozenset({"percentage"}),
+        "set_preset_mode": frozenset({"preset_mode"}),
+        "oscillate": frozenset({"oscillating"}),
+        "set_direction": frozenset({"direction"}),
+    },
+    "input_button": {"press": _NONE},
+    "light": {"turn_on": _LIGHT, "toggle": _LIGHT, "turn_off": frozenset({"transition"})},
+    "media_player": {
+        **_ON_OFF,
+        "volume_set": frozenset({"volume_level"}),
+        "volume_up": _NONE,
+        "volume_down": _NONE,
+        "volume_mute": frozenset({"is_volume_muted"}),
+        "media_play": _NONE,
+        "media_pause": _NONE,
+        "media_stop": _NONE,
+        "media_play_pause": _NONE,
+        "media_next_track": _NONE,
+        "media_previous_track": _NONE,
+        "select_source": frozenset({"source"}),
+        "select_sound_mode": frozenset({"sound_mode"}),
+        "play_media": frozenset({"media_content_id", "media_content_type", "enqueue", "announce"}),
+    },
+    "scene": {"turn_on": frozenset({"transition"})},
+    "script": {"turn_on": _NONE, "turn_off": _NONE},
     "switch": _ON_OFF,
-    "vacuum": frozenset({"start", "pause", "stop", "return_to_base", "locate"}),
+    "vacuum": {
+        "start": _NONE,
+        "pause": _NONE,
+        "stop": _NONE,
+        "return_to_base": _NONE,
+        "locate": _NONE,
+    },
 }
 
 _ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
@@ -96,7 +139,8 @@ def check_service(
     domain: str, service: str, data: dict[str, Any], deny: Iterable[str]
 ) -> dict[str, Any]:
     """Return the service data to send, or raise CallRefusedError."""
-    if service not in HOUSEHOLD_SERVICES.get(domain, frozenset()):
+    allowed_keys = HOUSEHOLD_SERVICES.get(domain, {}).get(service)
+    if allowed_keys is None:
         raise CallRefusedError("Your account can't call that service through this connector.")
     groups = [key for key in (*GROUP_KEYS, "target") if key in data]
     if groups:
@@ -105,6 +149,10 @@ def check_service(
             f"Target exact entity ids instead of {', '.join(groups)}; "
             "ha_get_area_summary lists the entities in an area."
         )
+    if data.keys() - allowed_keys - {"entity_id"}:
+        # The rejected names are the caller's text, so they are not echoed or logged.
+        listed = ", ".join(sorted(allowed_keys)) or "no extra data"
+        raise CallRefusedError(f"For your account, {domain}.{service} accepts {listed}.")
     ids = _entity_ids(data.get("entity_id"))
     patterns = tuple(deny)
     for eid in ids:
@@ -131,6 +179,9 @@ class HouseholdClient(HomeAssistantClient):
         super().__init__(settings, token=identity.token)
         self._ws = ws
         self._deny = identity.deny_entities
+
+    def check_call(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        check_service(domain, service, data, self._deny)
 
     async def call_service(
         self, domain: str, service: str, data: dict[str, Any] | None = None
