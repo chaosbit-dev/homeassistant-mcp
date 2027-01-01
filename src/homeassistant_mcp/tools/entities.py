@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 
 from mcp.server.mcpserver import Context  # noqa: TC002 — MCPServer resolves annotations at runtime
@@ -11,6 +10,7 @@ from mcp.types import ToolAnnotations
 if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient
 
+from homeassistant_mcp.callers import get_ha
 from homeassistant_mcp.labels import LABEL_ID_ERROR, valid_label_id
 from homeassistant_mcp.server import mcp
 
@@ -23,8 +23,7 @@ READ_ONLY = ToolAnnotations(
 
 
 def _get_ha(ctx: Context[Any, Any]) -> HomeAssistantClient:
-    ha: HomeAssistantClient = ctx.request_context.lifespan_context["ha"]
-    return ha
+    return get_ha(ctx)
 
 
 def _friendly_name(entity: dict[str, Any]) -> str:
@@ -83,8 +82,7 @@ async def ha_list_entities(
         entities = [e for e in entities if e.get("state") == state]
 
     if label is not None:
-        rendered = await ha.render_template(f"{{{{ label_entities('{label}') | tojson }}}}")
-        labelled = {str(eid) for eid in json.loads(rendered)}
+        labelled = await ha.label_entities(label)
         entities = [e for e in entities if e.get("entity_id") in labelled]
 
     return _format_entity_table(entities, area_map)

@@ -12,6 +12,13 @@ module by adding its import to `server.py`.
   path for registry ops; REST **cannot** mutate the registry. Ephemeral-per-op:
   each command opens a fresh connection (connect → auth → send → result → close).
 
+## Callers
+
+Over HTTP each person acts with their own token (`HA_IDENTITIES`, design:
+`docs/per-caller-identity.md`). In a tool, get clients only through `get_ha(ctx)` /
+`get_ws(ctx)` from `callers.py`. A new tool is owner-only until it is added to
+`HOUSEHOLD_TOOLS` in `household.py`.
+
 ## WebSocket write surface
 
 Both WS write modules require an **admin** HA token (`HA_WS_TOKEN`, falls back to

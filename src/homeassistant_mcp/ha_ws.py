@@ -65,7 +65,8 @@ async def _default_connect(url: str) -> AsyncIterator[Any]:
     Isolated behind a small async-context-manager factory so tests can inject a
     scripted fake connection without a live HA or a real socket.
     """
-    async with websockets.connect(url) as conn:
+    # The default 1 MiB frame limit is about the size of a 1,400-entity registry list.
+    async with websockets.connect(url, max_size=16 * 1024 * 1024) as conn:
         yield conn
 
 
@@ -81,9 +82,10 @@ class HomeAssistantWebSocketClient:
         self,
         settings: Settings,
         connector: Connector | None = None,
+        token: str | None = None,
     ) -> None:
         self._url = settings.websocket_url
-        self._token = settings.websocket_token
+        self._token = token or settings.websocket_token
         self._timeout = settings.ws_timeout
         # Injectable for tests; defaults to a real websockets connection.
         self._connect: Any = connector or _default_connect
@@ -178,6 +180,11 @@ class HomeAssistantWebSocketClient:
         if not isinstance(data, dict):
             raise HomeAssistantWSError(f"unexpected WebSocket frame shape: {data!r}")
         return data
+
+    async def current_user(self) -> dict[str, Any]:
+        """``auth/current_user`` → the user this token belongs to, with ``is_admin``."""
+        result = await self.command("auth/current_user")
+        return result if isinstance(result, dict) else {}
 
     # ── Person storage-collection commands (v1) ──────────────────────
 

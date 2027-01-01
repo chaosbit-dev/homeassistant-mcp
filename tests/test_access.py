@@ -21,6 +21,7 @@ from homeassistant_mcp.access import (
     CloudflareAccessValidator,
 )
 from homeassistant_mcp.config import Settings
+from homeassistant_mcp.identity import Identity
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -80,7 +81,6 @@ def settings() -> Settings:
         require_access_jwt=True,
         access_aud=AUD,
         access_team_domain=TEAM_DOMAIN,
-        access_allowed_emails=[ALLOWED_EMAIL],
     )
 
 
@@ -149,34 +149,6 @@ class TestValidator:
         with pytest.raises(AccessValidationError):
             await validator.validate(_sign(private_key, "kid-1", exp_delta=-10))
 
-    async def test_email_not_allowed_rejected(
-        self,
-        settings: Settings,
-        keypair: tuple[rsa.RSAPrivateKey, dict[str, Any]],
-        jwks_route: dict[str, Any],
-    ) -> None:
-        private_key, _ = keypair
-        validator = CloudflareAccessValidator(settings)
-        with pytest.raises(AccessValidationError):
-            await validator.validate(_sign(private_key, "kid-1", email="intruder@evil.example"))
-
-    async def test_empty_allowlist_skips_email_check(
-        self,
-        keypair: tuple[rsa.RSAPrivateKey, dict[str, Any]],
-        jwks_route: dict[str, Any],
-    ) -> None:
-        private_key, _ = keypair
-        settings = Settings(
-            url="http://ha.test:8123",
-            token="ha-token",
-            access_aud=AUD,
-            access_team_domain=TEAM_DOMAIN,
-            access_allowed_emails=[],
-        )
-        validator = CloudflareAccessValidator(settings)
-        claims = await validator.validate(_sign(private_key, "kid-1", email="anyone@example.com"))
-        assert claims["email"] == "anyone@example.com"
-
     async def test_unknown_kid_triggers_refresh(
         self,
         settings: Settings,
@@ -216,7 +188,8 @@ def _build_app(validator: CloudflareAccessValidator) -> CloudflareAccessMiddlewa
         return PlainTextResponse("ok")
 
     inner = Starlette(routes=[Route("/mcp", endpoint, methods=["GET", "POST"])])
-    return CloudflareAccessMiddleware(inner, validator)
+    caller = Identity(name="user", role="owner", token="t", ws_token="t")
+    return CloudflareAccessMiddleware(inner, validator, {ALLOWED_EMAIL: caller})
 
 
 class TestMiddleware:
@@ -274,7 +247,7 @@ class TestConfigToggle:
             access_aud=AUD,
             access_team_domain=TEAM_DOMAIN,
         )
-        assert settings.access_allowed_emails == []
+        assert settings.identities == []
 
     def test_toggle_off_disables_enforcement(self) -> None:
         settings = Settings(
@@ -285,13 +258,6 @@ class TestConfigToggle:
         )
         # main()/_run_http only constructs the validator when require_access_jwt is True.
         assert settings.require_access_jwt is False
-
-    def test_comma_separated_emails_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("HA_URL", "http://ha.test:8123")
-        monkeypatch.setenv("HA_TOKEN", "ha-token")
-        monkeypatch.setenv("HA_ACCESS_ALLOWED_EMAILS", "a@example.com, b@example.com")
-        settings = Settings()
-        assert settings.access_allowed_emails == ["a@example.com", "b@example.com"]
 
     def test_derived_urls(self) -> None:
         settings = Settings(

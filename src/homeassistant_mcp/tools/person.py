@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from mcp.server.mcpserver import Context  # noqa: TC002 — MCPServer resolves annotations at runtime
 from mcp.types import ToolAnnotations
 
+from homeassistant_mcp.callers import get_ws
 from homeassistant_mcp.ha_ws import HomeAssistantWSError
 from homeassistant_mcp.server import mcp
 
@@ -53,8 +54,7 @@ DESTRUCTIVE_ACTION = ToolAnnotations(
 
 
 def _get_ws(ctx: Context[Any, Any]) -> HomeAssistantWebSocketClient:
-    ws: HomeAssistantWebSocketClient = ctx.request_context.lifespan_context["ha_ws"]
-    return ws
+    return get_ws(ctx)
 
 
 def _get_settings(ctx: Context[Any, Any]) -> Settings:

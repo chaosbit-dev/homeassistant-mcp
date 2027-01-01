@@ -5,9 +5,11 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from homeassistant_mcp.identity import IdentityConfig
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="HA_")
+    model_config = SettingsConfigDict(env_prefix="HA_", hide_input_in_errors=True)
 
     url: str = Field(description="Home Assistant base URL (e.g., http://ha.example.internal:8123)")
     token: str = Field(description="Long-Lived Access Token from HA")
@@ -145,21 +147,16 @@ class Settings(BaseSettings):
             "and require_access_jwt is on."
         ),
     )
-    access_allowed_emails: Annotated[list[str], NoDecode] = Field(
+    identities: list[IdentityConfig] = Field(
         default_factory=list,
         description=(
-            "Allowlist of `email` claim values. Comma-separated in env "
-            "(HA_ACCESS_ALLOWED_EMAILS). Empty list disables the email check."
+            "Who may call the HTTP server (HA_IDENTITIES), as a JSON list of "
+            '{"name", "emails", "role", "token_env", "deny_entities"}. `role` is `owner` or '
+            "`household`; `token_env` names the variable holding that person's Home "
+            "Assistant token. Required when transport == 'http' and require_access_jwt is "
+            "on: the server will not start with an empty list."
         ),
     )
-
-    @field_validator("access_allowed_emails", mode="before")
-    @classmethod
-    def _split_emails(cls, value: object) -> object:
-        """Accept comma-separated env strings as well as native lists."""
-        if isinstance(value, str):
-            return [item.strip() for item in value.split(",") if item.strip()]
-        return value
 
     @model_validator(mode="after")
     def _require_access_config(self) -> Self:

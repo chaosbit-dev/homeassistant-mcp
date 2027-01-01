@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import httpx
 
 if TYPE_CHECKING:
     from homeassistant_mcp.config import Settings
+
+
+def _segment(value: str) -> str:
+    """One URL path segment. Without this, `../webhook/x` as an id reaches another endpoint."""
+    if value in {"", ".", ".."}:
+        raise ValueError("not a valid id or timestamp")
+    return quote(value, safe=":+")
 
 
 class CameraUnavailableError(RuntimeError):
@@ -18,10 +26,10 @@ class CameraUnavailableError(RuntimeError):
 class HomeAssistantClient:
     """Async client for Home Assistant REST API."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, token: str | None = None) -> None:
         self.base_url = settings.url.rstrip("/")
         self._headers = {
-            "Authorization": f"Bearer {settings.token}",
+            "Authorization": f"Bearer {token or settings.token}",
             "Content-Type": "application/json",
         }
         self._timeout = httpx.Timeout(settings.request_timeout)
@@ -69,7 +77,7 @@ class HomeAssistantClient:
         than the path itself 404ing. Do not "restore symmetry" by moving this
         back onto the WS client.
         """
-        resp = await self.client.delete(f"/config/config_entries/entry/{entry_id}")
+        resp = await self.client.delete(f"/config/config_entries/entry/{_segment(entry_id)}")
         resp.raise_for_status()
         result: dict[str, Any] = resp.json()
         return result
@@ -85,7 +93,7 @@ class HomeAssistantClient:
 
     async def get_state(self, entity_id: str) -> dict[str, Any]:
         """GET /api/states/<entity_id> — single entity state."""
-        resp = await self.client.get(f"/states/{entity_id}")
+        resp = await self.client.get(f"/states/{_segment(entity_id)}")
         resp.raise_for_status()
         result: dict[str, Any] = resp.json()
         return result
@@ -97,6 +105,11 @@ class HomeAssistantClient:
         resp = await self.client.post("/template", json={"template": template})
         resp.raise_for_status()
         return resp.text
+
+    async def label_entities(self, label: str) -> set[str]:
+        """Entity ids carrying a label. `label` must already be a valid label id."""
+        rendered = await self.render_template(f"{{{{ label_entities('{label}') | tojson }}}}")
+        return {str(eid) for eid in json.loads(rendered)}
 
     # ── Area helpers (via template API) ──────────────────────────
 
@@ -128,6 +141,9 @@ class HomeAssistantClient:
 
     # ── Service endpoints ────────────────────────────────────────
 
+    def check_call(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        """Raise if this caller may not make the call. Lets a dry run answer truthfully."""
+
     async def call_service(
         self, domain: str, service: str, data: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
@@ -149,7 +165,7 @@ class HomeAssistantClient:
         on any non-200 response (e.g. the camera is `unavailable` or unknown), so the
         caller can surface a clean tool error instead of returning a corrupt image.
         """
-        resp = await self.client.get(f"/camera_proxy/{entity_id}")
+        resp = await self.client.get(f"/camera_proxy/{_segment(entity_id)}")
         if resp.status_code != httpx.codes.OK:
             msg = (
                 f"Could not fetch a camera frame for `{entity_id}` "
@@ -170,7 +186,7 @@ class HomeAssistantClient:
         params: dict[str, str] = {"filter_entity_id": entity_id}
         if end:
             params["end_time"] = end
-        resp = await self.client.get(f"/history/period/{start}", params=params)
+        resp = await self.client.get(f"/history/period/{_segment(start)}", params=params)
         resp.raise_for_status()
         result: list[list[dict[str, Any]]] = resp.json()
         return result
@@ -194,7 +210,7 @@ class HomeAssistantClient:
             params["end_time"] = end
         if entity:
             params["entity"] = entity
-        resp = await self.client.get(f"/logbook/{start}", params=params)
+        resp = await self.client.get(f"/logbook/{_segment(start)}", params=params)
         resp.raise_for_status()
         result: list[dict[str, Any]] = resp.json()
         return result

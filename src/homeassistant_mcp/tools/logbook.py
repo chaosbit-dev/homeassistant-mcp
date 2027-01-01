@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from homeassistant_mcp.client import HomeAssistantClient
     from homeassistant_mcp.config import Settings
 
+from homeassistant_mcp.callers import get_ha
 from homeassistant_mcp.server import mcp
 
 READ_ONLY = ToolAnnotations(
@@ -23,8 +24,7 @@ READ_ONLY = ToolAnnotations(
 
 
 def _get_ha(ctx: Context[Any, Any]) -> HomeAssistantClient:
-    ha: HomeAssistantClient = ctx.request_context.lifespan_context["ha"]
-    return ha
+    return get_ha(ctx)
 
 
 def _get_settings(ctx: Context[Any, Any]) -> Settings:
